@@ -9,7 +9,8 @@ import time
 import webbrowser
 from datetime import date, datetime, timedelta
 
-from . import excel_io, logic, parts, workload
+from .i18n import join, tr
+from . import excel_io, i18n, logic, parts, workload
 from .browser import Browser, NeedLogin
 from .d365 import D365, normalize
 from .db import DB, ORDER_EDITABLE, ORDER_STATUSES, SLOTS, STATUSES, app_dir
@@ -66,14 +67,19 @@ class Api:
             "slot_now": "上午" if datetime.now().hour < noon else "下午",
             "desktop": self._window is not None, "data_dir": str(app_dir()), "version": __version__,
             "update_result": self._update_result,
+            "i18n_en": i18n.en_dict(),
         }
+
+    def set_lang(self, lang):
+        """界面定下来用哪种语言（设置里选的，或跟电脑系统），后台的提示、错误信息跟着用这种语言。"""
+        return i18n.set_lang(lang)
 
     # ---------- 在线更新 ----------
     def update_check(self):
         try:
             return self._updater.check()
         except Exception as e:  # noqa: BLE001 - 网络问题不影响使用
-            return {**self._updater.state, "available": False, "message": f"检查更新失败：{e}"}
+            return {**self._updater.state, "available": False, "message": tr('检查更新失败：{{e}}', e=e)}
 
     def update_download(self):
         return self._updater.start_download()
@@ -141,7 +147,7 @@ class Api:
 
     def set_cell(self, eid, day, slot, status):
         if status and status not in STATUSES:
-            raise ValueError(f"未知状态：{status}")
+            raise ValueError(tr('未知状态：{{status}}', status=status))
         self._db.set_cell(int(eid), day, slot, status)
 
     def set_day(self, eid, day, status):
@@ -262,7 +268,7 @@ class Api:
         try:
             r = self._d365.set_consumption(part_id, float(qty))
         except NeedLogin as e:
-            raise RuntimeError(f"{e}，请先点「同步 D365」登录") from e
+            raise RuntimeError(tr('{{e}}，请先点「同步 D365」登录', e=e)) from e
         self._sync.sync_parts([r["order_d365_id"]])
         p = self._db.one("SELECT remaining_qty FROM parts WHERE id=?", (part_id,))
         r["remaining"] = p["remaining_qty"] if p else None
@@ -273,7 +279,7 @@ class Api:
         try:
             return fn(*a)
         except NeedLogin as e:
-            raise RuntimeError(f"{e}，请先点「同步 D365」登录") from e
+            raise RuntimeError(tr('{{e}}，请先点「同步 D365」登录', e=e)) from e
 
     def search_parts(self, keyword):
         return self._d365_call(self._d365.search_parts, keyword or "")
@@ -387,7 +393,7 @@ class Api:
             if any(new[k] != (cur.get(k) or "").strip() for k in new):
                 missing = [n for n, k in (("收货人", "receiver"), ("收货电话", "phone"), ("收货地址", "address")) if not new[k]]
                 if missing:
-                    raise ValueError("请先填写" + "、".join(missing))
+                    raise ValueError(tr('请先填写{{x}}', x=join(tr(m) for m in missing)))
                 self._d365_call(self._d365.set_receiver, o["d365_id"], new["receiver"], new["phone"], new["address"])
         r = self._d365_call(self._d365.apply_parts, o["d365_id"], part_ids)
         mid = r["material_id"]
@@ -453,10 +459,10 @@ class Api:
         except Exception as e:  # noqa: BLE001
             if not quiet:
                 if isinstance(e, NeedLogin):
-                    raise RuntimeError(f"{e}，请先点「同步 D365」登录") from e
+                    raise RuntimeError(tr('{{e}}，请先点「同步 D365」登录', e=e)) from e
                 raise
             res = self.order_parts(oid)
-            res["stale"] = ("没登录 D365" if isinstance(e, NeedLogin) else "没连上 D365") + "，显示的是上次同步的数据"
+            res["stale"] = tr('没登录 D365，显示的是上次同步的数据') if isinstance(e, NeedLogin) else tr('没连上 D365，显示的是上次同步的数据')
             res["stale_detail"] = str(e).splitlines()[0][:200] if str(e) else ""
             return res
         res = self.order_parts(oid)
@@ -516,22 +522,22 @@ class Api:
         """设置页「系统登录」：各系统是否已登录。d365 / iwms 会实际请求一次接口，sis 看 token 有效期。"""
         if site == "d365":
             r = self.check_login()
-            return {"ok": r["ok"], "message": "已登录" if r["ok"] else r.get("message", "")}
+            return {"ok": r["ok"], "message": tr('已登录') if r["ok"] else r.get("message", "")}
         try:
             if site == "sis":
                 s = self._sis.status()
-                return {"ok": s["logged_in"], "message": f"已登录，{s['expires']} 前有效" if s["logged_in"]
-                        else "未登录或登录已过期（SIS 登录 12 小时有效）"}
+                return {"ok": s["logged_in"], "message": tr('已登录，{{s}} 前有效', s=s['expires']) if s["logged_in"]
+                        else tr('未登录或登录已过期（SIS 登录 12 小时有效）')}
             if site == "gsc":
                 s = self._gsc.status()
-                return {"ok": s["logged_in"], "message": "已登录" if s["logged_in"] else "未登录或登录已过期"}
+                return {"ok": s["logged_in"], "message": tr('已登录') if s["logged_in"] else tr('未登录或登录已过期')}
             if site == "iwms":
                 s = self._iwms.status()
-                return {"ok": s["logged_in"], "message": "已登录" if s["logged_in"]
-                        else "未登录或登录已过期（约 24 小时有效）"}
+                return {"ok": s["logged_in"], "message": tr('已登录') if s["logged_in"]
+                        else tr('未登录或登录已过期（约 24 小时有效）')}
         except Exception as e:  # noqa: BLE001 - 网络问题等，显示给用户
             return {"ok": None, "message": str(e).splitlines()[0][:200]}
-        raise ValueError(f"未知系统：{site}")
+        raise ValueError(tr('未知系统：{{site}}', site=site))
 
     def check_login(self):
         try:
@@ -565,7 +571,7 @@ class Api:
         还不在订单清单里的只标记为查看，不进清单、排班和统计。"""
         recs = self._d365_call(self._d365.by_ids, [d365_id])
         if not recs:
-            raise ValueError("D365 里没有找到这张工单")
+            raise ValueError(tr('D365 里没有找到这张工单'))
         self._sync.upsert(normalize(recs[0]), self._db.settings(), search_only=True)
         return self._db.one("SELECT id FROM orders WHERE d365_id=?", (d365_id,))["id"]
 
@@ -617,7 +623,7 @@ class Api:
     def _d365_order(self, oid) -> dict:
         o = self._db.one("SELECT id, d365_id, service_order_no FROM orders WHERE id=?", (int(oid),))
         if not o or not o["d365_id"]:
-            raise ValueError("这条订单不是从 D365 同步来的，无法写回 D365")
+            raise ValueError(tr('这条订单不是从 D365 同步来的，无法写回 D365'))
         return o
 
     def _promote(self, oid: int):
@@ -642,7 +648,7 @@ class Api:
         """下载这单的电子工单（Word），同 D365 服务订单「服务完工」标签页的「下载 Word」。只读，不改 D365。"""
         o = self._db.one("SELECT d365_id FROM orders WHERE id=?", (int(oid),))
         if not o or not o["d365_id"]:
-            raise ValueError("这条订单不是从 D365 同步来的，没有电子工单")
+            raise ValueError(tr('这条订单不是从 D365 同步来的，没有电子工单'))
         name, data = self._d365_call(self._d365.service_order_word, o["d365_id"])
         return self._save_xlsx(data, name, "Word 文件 (*.docx)")
 
@@ -662,7 +668,7 @@ class Api:
             o = self._d365_order(oid)
             try:
                 verb = self._d365.assign_engineer(o["d365_id"], person_id)
-                results.append({"id": o["id"], "no": o["service_order_no"], "ok": True, "message": f"已{verb}给 {person_name}"})
+                results.append({"id": o["id"], "no": o["service_order_no"], "ok": True, "message": (tr('已派工给 {{name}}', name=person_name) if verb == '派工' else tr('已转派给 {{name}}', name=person_name))})
                 done.append(o["d365_id"])
                 self._promote(o["id"])
             except NeedLogin:
@@ -733,5 +739,5 @@ class Api:
 def call(api: Api, method: str, args: list):
     """网页模式的分发入口：只允许调用公开方法。"""
     if method.startswith("_") or not callable(getattr(api, method, None)):
-        raise AttributeError(f"没有这个接口：{method}")
+        raise AttributeError(tr('没有这个接口：{{method}}', method=method))
     return json.loads(json.dumps(getattr(api, method)(*args), ensure_ascii=False, default=str))

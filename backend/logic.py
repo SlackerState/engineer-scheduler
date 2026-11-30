@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
+from .i18n import join, tr
 from .db import DB, SLOTS
 
 BLOCKING = ("休假", "培训", "休息", "驻点")
@@ -26,7 +27,7 @@ def base_status(raw: str, eng_type: str) -> str:
 def effective_status(raw: str, eng_type: str, dispatch_count: int) -> str:
     b = base_status(raw, eng_type)
     if dispatch_count > 0:
-        return f"⚠ {b}但已派单" if b in BLOCKING else "外出（已派单）"
+        return tr('⚠ {{b}}但已派单', b=b) if b in BLOCKING else tr('外出（已派单）')
     return b
 
 
@@ -162,7 +163,7 @@ def check_dispatch(db: DB, f: dict) -> dict:
     missing = [label for key, label in REQUIRED if not str(f.get(key) or "").strip()]
     result = {"missing": missing, "schedule": "", "slot_count": 0, "ok": False, "message": ""}
     if not f.get("engineer_id"):
-        result["message"] = "请选择工程师"
+        result["message"] = tr('请选择工程师')
         return result
     eid = int(f["engineer_id"])
     raw = db.cell(eid, f.get("day", ""), f.get("slot", "")) if f.get("day") and f.get("slot") else ""
@@ -172,9 +173,9 @@ def check_dispatch(db: DB, f: dict) -> dict:
     result.update(schedule=sched, slot_count=n)
     if sched in ("空闲", "外出"):
         result["ok"] = True
-        result["message"] = f"✓ 可派（该时段已有 {n} 单）" if n else "✓ 可派"
+        result["message"] = tr('✓ 可派（该时段已有 {{n}} 单）', n=n) if n else tr('✓ 可派')
     else:
-        result["message"] = f"⚠ 该时段为{sched}，请换人"
+        result["message"] = tr('⚠ 该时段为{{sched}}，请换人', sched=sched)
     return result
 
 
@@ -186,7 +187,7 @@ def mark_out(db: DB, eid: int, day: str, slot: str) -> str:
         return ""
     if cur == "外出":
         return ""
-    return f"排班表上当天是「{cur}」，未改成外出，请人工确认。"
+    return tr('排班表上当天是「{{cur}}」，未改成外出，请人工确认。', cur=cur)
 
 
 def unmark_out(db: DB, eid: int, day: str, slot: str):
@@ -221,7 +222,7 @@ def visit_of(o: dict, noon: int = 12) -> dict | None:
 
 
 def _span(hours: float) -> str:
-    return f"{int(hours)} 小时" if hours < 48 else f"{int(hours // 24)} 天"
+    return tr('{{n}} 小时', n=int(hours)) if hours < 48 else tr('{{n}} 天', n=int(hours // 24))
 
 
 def risk_of(o: dict, soon_hours: float = 24, now: datetime | None = None) -> dict:
@@ -234,20 +235,20 @@ def risk_of(o: dict, soon_hours: float = 24, now: datetime | None = None) -> dic
     arrived = _dt(o.get("arrival_time"))
     if arrived:
         if arrived > appt:
-            out.update(level="late", text=f"超期 {_span((arrived - appt).total_seconds() / 3600)} 到达")
+            out.update(level="late", text=tr('超期 {{span}} 到达', span=_span((arrived - appt).total_seconds() / 3600)))
         return out
     if o.get("status") == "已完成":
         return out
     left = (appt - (now or datetime.now())).total_seconds() / 3600
-    out["left"] = f"已过 {_span(-left)}" if left < 0 else f"剩 {_span(left)}"
+    out["left"] = tr('已过 {{span}}', span=_span(-left)) if left < 0 else tr('剩 {{span}}', span=_span(left))
     if left < 0:
-        out.update(level="overdue", text=f"已超期 {_span(-left)}")
+        out.update(level="overdue", text=tr('已超期 {{span}}', span=_span(-left)))
     elif left <= soon_hours:
-        out.update(level="soon", text=f"{_span(left)}后超期")
+        out.update(level="soon", text=tr('{{span}}后超期', span=_span(left)))
     elif o.get("planned_day"):
         # 计划上门按整天：计划日期晚于截止日期才算「计划晚」
         if o["planned_day"] > appt.date().isoformat() and not _dt(o.get("setoff_time")):
-            out.update(level="plan_late", text="计划晚于预约截止")
+            out.update(level="plan_late", text=tr('计划晚于预约截止'))
     return out
 
 
@@ -262,9 +263,9 @@ def submit_dispatch(db: DB, f: dict, force: bool = False) -> dict:
     chk = check_dispatch(db, f)
     if chk["missing"]:
         return {"ok": False, "need_confirm": False,
-                "message": "请先把" + "、".join(chk["missing"]) + "填齐再提交。"}
+                "message": tr('请先把{{x}}填齐再提交。', x=join(tr(m) for m in chk["missing"]))}
     if not chk["ok"] and not force:
-        return {"ok": False, "need_confirm": True, "message": chk["message"] + "\n仍要提交吗？"}
+        return {"ok": False, "need_confirm": True, "message": chk["message"] + "\n" + tr('仍要提交吗？')}
     eid = int(f["engineer_id"])
     hours = f.get("hours")
     hours = float(hours) if str(hours or "").strip() else None
@@ -274,7 +275,7 @@ def submit_dispatch(db: DB, f: dict, force: bool = False) -> dict:
                 str(f["order_no"]).strip(), hours))
     warn = mark_out(db, eid, f["day"], f["slot"])
     name = db.one("SELECT name FROM engineers WHERE id=?", (eid,))["name"]
-    msg = f"已提交：{name} {f['day']} {f['slot']}，排班表已同步。"
+    msg = tr('已提交：{{name}} {{f}} {{f2}}，排班表已同步。', name=name, f=f['day'], f2=f['slot'])
     return {"ok": True, "id": rid, "message": msg + (("\n" + warn) if warn else "")}
 
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 import urllib.parse
 
+from .i18n import tr
 from . import net
 from .browser import NeedLogin
 
@@ -46,11 +47,11 @@ class Iwms:
     def _call(self, method: str, path: str, body: dict | None = None, token: str | None = None):
         tok = token or self.get_settings().get("iwms_token") or ""
         if not tok:
-            raise NeedLogin("iWMS 未登录")
+            raise NeedLogin(tr('iWMS 未登录'))
         r = net.request("iWMS", method, self.api + path, json=body,
                         headers={"Authorization": f"bearer {tok}", "Accept": "application/json"})
         if r.status_code == 401:
-            raise NeedLogin("iWMS 登录已过期")
+            raise NeedLogin(tr('iWMS 登录已过期'))
         data = net.json_of(net.check("iWMS", r))
         if isinstance(data, dict) and data.get("failed"):
             raise RuntimeError(data.get("message") or "iWMS 处理失败")
@@ -65,7 +66,7 @@ class Iwms:
         roles = self._call("GET", "/iam/hzero/v1/member-roles/self-roles", token=token) or []
         role = next((r for r in roles if r.get("code") == QUERY_ROLE), None)
         if not role:
-            raise RuntimeError("你的 iWMS 账号没有「海外iWMS查询」角色，查不了库存，请找 iWMS 管理员开通")
+            raise RuntimeError(tr('你的 iWMS 账号没有「海外iWMS查询」角色，查不了库存，请找 iWMS 管理员开通'))
         self._call("PUT", f"/iam/v1/users/roles?roleId={role['id']}", token=token)
 
     def status(self) -> dict:

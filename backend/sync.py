@@ -5,6 +5,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+from .i18n import join, tr
 from . import logic
 from .browser import NeedLogin
 from .d365 import D365, FINAL_CODES, MAT_BORROW, normalize
@@ -25,7 +26,7 @@ class Syncer:
         self.db, self.d365 = db, d365
         self.lock = threading.Lock()
         self.new_erp: list[str] = []  # 最近一次配件同步里新拿到 ERP 号的借料单
-        self.state = {"running": False, "last_run": "", "ok": None, "message": "尚未同步",
+        self.state = {"running": False, "last_run": "", "ok": None, "message": tr('尚未同步'),
                       "need_login": False, "log": []}
         threading.Thread(target=self._auto_loop, name="auto-sync", daemon=True).start()
 
@@ -37,18 +38,18 @@ class Syncer:
         since：'YYYY-MM-DD'，拉取这天及之后创建的订单（默认按设置里的回看天数）。"""
         if not self.lock.acquire(blocking=False):
             return False
-        self.state.update(running=True, message="同步中…")
+        self.state.update(running=True, message=tr('同步中…'))
         threading.Thread(target=self._run_locked, args=(interactive, login_first, since),
                          name="sync", daemon=True).start()
         return True
 
     def _login(self):
-        self.state["message"] = "请在弹出的浏览器窗口里登录 D365（5 分钟内），登录后会自动继续…"
-        self._log("等待登录 D365…")
+        self.state["message"] = tr('请在弹出的浏览器窗口里登录 D365（5 分钟内），登录后会自动继续…')
+        self._log(tr('等待登录 D365…'))
         self.d365.login()
         self.state["need_login"] = False
-        self._log("D365 登录成功")
-        self.state["message"] = "登录成功，同步中…"
+        self._log(tr('D365 登录成功'))
+        self.state["message"] = tr('登录成功，同步中…')
 
     def _run_locked(self, interactive: bool, login_first: bool, since: str | None = None):
         try:
@@ -63,9 +64,9 @@ class Syncer:
                 summary = self.run(since)
             self.state.update(ok=True, need_login=False, message=summary)
         except NeedLogin as e:
-            self.state.update(ok=False, need_login=True, message=f"{e}，请点「同步 D365」重新登录")
+            self.state.update(ok=False, need_login=True, message=tr('{{e}}，请点「同步 D365」重新登录', e=e))
         except Exception as e:  # noqa: BLE001 - 错误显示给用户
-            self.state.update(ok=False, message=f"同步失败：{e}")
+            self.state.update(ok=False, message=tr('同步失败：{{e}}', e=e))
         finally:
             self._log(self.state["message"])
             self.state.update(running=False, last_run=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
@@ -92,7 +93,7 @@ class Syncer:
             since = datetime.fromisoformat(since_day).astimezone().astimezone(timezone.utc)
         else:
             since = datetime.now(timezone.utc) - timedelta(days=int(s.get("lookback_days") or 30))
-        self._log(f"从 D365 拉取 {since.astimezone():%Y-%m-%d} 之后创建的订单…")
+        self._log(tr('从 D365 拉取 {{astimezone}} 之后创建的订单…', astimezone=format(since.astimezone(), '%Y-%m-%d')))
         recs = self.d365.list_orders(since, sources)
         seen = {r["mcs_serviceorderid"] for r in recs}
         # 回看期之外、但本地还没完结的订单也刷新一下状态
@@ -115,9 +116,9 @@ class Syncer:
             synced_ids.append(row["d365_id"])
             if s.get("d365_to_dispatch", True):
                 self.sync_dispatch(row, engineers)
-        msg = f"同步完成：新增 {new} 单，更新 {upd} 单"
+        msg = tr('同步完成：新增 {{new}} 单，更新 {{upd}} 单', new=new, upd=upd)
         if skipped:
-            msg += f"，跳过其它网点 {skipped} 单"
+            msg += tr('，跳过其它网点 {{skipped}} 单', skipped=skipped)
         # 配件新增了同步字段（如消耗数量）后，第一次同步把本地所有 D365 工单的配件都重拉一遍，
         # 否则回看期外、已完结的老工单会一直停留在旧数据
         full = int(s.get("parts_synced_v") or 0) < PARTS_SYNC_V
@@ -129,15 +130,15 @@ class Syncer:
             n_parts, n_mats = self.sync_parts(part_ids)
             if full:
                 self.db.set_raw_setting("parts_synced_v", PARTS_SYNC_V)
-            msg += f"；配件 {n_parts} 条、借料/归还单 {n_mats} 张"
+            msg += tr('；配件 {{n_parts}} 条、借料/归还单 {{n_mats}} 张', n_parts=n_parts, n_mats=n_mats)
             if self.new_erp:
-                codes = "、".join(self.new_erp) if len(self.new_erp) <= 5 else f"等 {len(self.new_erp)} 张"
-                msg += f"；借料单 {codes} 已拿到 ERP 号（可在「配件 → 借料邮件」复制邮件）"
+                codes = join(self.new_erp) if len(self.new_erp) <= 5 else tr('等 {{n}} 张', n=len(self.new_erp))
+                msg += tr('；借料单 {{codes}} 已拿到 ERP 号（可在「配件 → 借料邮件」复制邮件）', codes=codes)
         except NeedLogin:
             raise
         except Exception as e:  # noqa: BLE001 - 配件同步失败不影响工单同步
-            self._log(f"配件同步失败：{e}")
-            msg += "；配件同步失败（见同步日志）"
+            self._log(tr('配件同步失败：{{e}}', e=e))
+            msg += tr('；配件同步失败（见同步日志）')
         self.d365.browser.save_state()
         return msg
 

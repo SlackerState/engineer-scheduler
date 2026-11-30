@@ -12,6 +12,7 @@ import time
 from concurrent.futures import Future
 from pathlib import Path
 from urllib.parse import urlparse
+from .i18n import tr
 
 
 class NeedLogin(Exception):
@@ -117,7 +118,7 @@ class Browser:
             except Exception as e:  # 该浏览器没装，换下一个
                 last = e
         if not self._ctx:
-            raise RuntimeError(f"没有找到可用的浏览器（Chrome 或 Edge），请先安装其中一个。\n{last}")
+            raise RuntimeError(tr('没有找到可用的浏览器（Chrome 或 Edge），请先安装其中一个。\n{{last}}', last=last))
         self._headed = headed
         # 持久化目录不保存会话 Cookie，这里把上次保存的补回去
         if self.state_file.exists():
@@ -154,9 +155,9 @@ class Browser:
                     page.wait_for_timeout(2000)
             except Exception as e:
                 self._close()
-                raise NeedLogin(f"登录窗口被关闭或出错（{str(e).splitlines()[0]}）") from e
+                raise NeedLogin(tr('登录窗口被关闭或出错（{{str}}）', str=str(e).splitlines()[0])) from e
             self._close()
-            raise NeedLogin(f"{timeout // 60} 分钟内没有完成登录")
+            raise NeedLogin(tr('{{timeout_60}} 分钟内没有完成登录', timeout_60=timeout // 60))
         return self._run(fn, timeout=timeout + 90)
 
     def cookie(self, url: str, name: str) -> str:
@@ -194,9 +195,9 @@ class Browser:
                     page.wait_for_timeout(1500)
             except Exception as e:
                 self._close()
-                raise NeedLogin(f"登录窗口被关闭或出错（{str(e).splitlines()[0]}）") from e
+                raise NeedLogin(tr('登录窗口被关闭或出错（{{str}}）', str=str(e).splitlines()[0])) from e
             self._close()
-            raise NeedLogin(f"{timeout // 60} 分钟内没有完成登录")
+            raise NeedLogin(tr('{{timeout_60}} 分钟内没有完成登录', timeout_60=timeout // 60))
         return self._run(fn, timeout=timeout + 90)
 
     def _open_api_page(self, ctx, base: str):
@@ -222,12 +223,12 @@ class Browser:
             page.wait_for_timeout(500)
         if urlparse(page.url).netloc != host:
             page.close()
-            raise NeedLogin("D365 未登录或登录已过期")
+            raise NeedLogin(tr('D365 未登录或登录已过期'))
         try:
             page.goto(f"{base}/api/data/{ver}/WhoAmI", wait_until="domcontentloaded", timeout=60000)
         except Exception as e:
             page.close()
-            raise NeedLogin("D365 未登录或登录已过期") from e
+            raise NeedLogin(tr('D365 未登录或登录已过期')) from e
         return page
 
     def fetch_json(self, base: str, url: str, method: str = "GET", body: dict | None = None,
@@ -249,11 +250,11 @@ class Browser:
                 return {}
             if r["status"] == 401 or (r["status"] < 400 and "json" not in r["ct"]):
                 self._api_page = None
-                raise NeedLogin(f"D365 拒绝访问（HTTP {r['status']}），请重新登录")
+                raise NeedLogin(tr('D365 拒绝访问（HTTP {{r}}），请重新登录', r=r['status']))
             data = json.loads(r["text"] or "{}") if "json" in r["ct"] else {"error": {"message": r["text"][:300]}}
             if r["status"] >= 400:
                 msg = (data.get("error") or {}).get("message") or r["text"][:300]
-                raise RuntimeError(f"D365 返回错误 {r['status']}：{msg}")
+                raise RuntimeError(tr('D365 返回错误 {{r}}：{{msg}}', r=r['status'], msg=msg))
             return data
         return self._run(fn)
 
@@ -268,7 +269,7 @@ class Browser:
             r = page.evaluate(js, arg)
             if isinstance(r, dict) and r.get("status") == 401:
                 self._api_page = None
-                raise NeedLogin("D365 拒绝访问（HTTP 401），请重新登录")
+                raise NeedLogin(tr('D365 拒绝访问（HTTP 401），请重新登录'))
             return r
         return self._run(fn, timeout=timeout)
 

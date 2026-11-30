@@ -18,6 +18,7 @@ from __future__ import annotations
 import time
 import urllib.parse
 
+from .i18n import tr
 from . import net
 from .browser import NeedLogin
 
@@ -98,11 +99,11 @@ class Gsc:
     def _call(self, method: str, path: str, body: dict | None = None, token: str | None = None):
         tok = token or self.get_settings().get("gsc_token") or ""
         if not tok:
-            raise NeedLogin("GSC 未登录")
+            raise NeedLogin(tr('GSC 未登录'))
         r = net.request("GSC", method, self.api + path, json=body,
                         headers={"Authorization": f"Bearer {tok}", "Accept": "application/json"})
         if r.status_code == 401:
-            raise NeedLogin("GSC 登录已过期")
+            raise NeedLogin(tr('GSC 登录已过期'))
         data = net.json_of(net.check("GSC", r))
         if isinstance(data, dict) and data.get("failed"):
             raise RuntimeError(data.get("message") or "GSC 处理失败")

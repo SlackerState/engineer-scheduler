@@ -8,6 +8,7 @@ import sys
 import threading
 from datetime import date, timedelta
 from pathlib import Path
+from .i18n import tr
 
 STATUSES = ["空闲", "外出", "驻点", "休假", "培训", "休息"]
 ORDER_STATUSES = ["待处理", "处理中", "已完成", "已取消"]
@@ -55,6 +56,7 @@ DEFAULT_SETTINGS = {
     "browser_channel": "auto",
     "headless": True,
     "noon_hour": 12,
+    "ui_lang": "",  # 界面语言：zh / en，留空 = 跟电脑系统
     # 排班表显示
     "schedule_start": "",
     "schedule_days": 14,
@@ -306,11 +308,11 @@ class DB:
         fields = (e.get("name", "").strip(), e.get("type") or "外勤",
                   e.get("phone", ""), e.get("remark", ""), e.get("aliases", ""))
         if not fields[0]:
-            raise ValueError("姓名不能为空")
+            raise ValueError(tr('姓名不能为空'))
         off = self.one("SELECT * FROM engineers WHERE name=? AND active=0", (fields[0],))
         if e.get("id"):
             if off and off["id"] != int(e["id"]):
-                raise ValueError(f"「{fields[0]}」已停用，请在人员页下方「已停用」里点恢复")
+                raise ValueError(tr('「{{fields}}」已停用，请在人员页下方「已停用」里点恢复', fields=fields[0]))
             self.x("UPDATE engineers SET name=?, type=?, phone=?, remark=?, aliases=? WHERE id=?",
                    (*fields, e["id"]))
             return e["id"]

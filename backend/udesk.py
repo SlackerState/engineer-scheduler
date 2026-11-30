@@ -15,6 +15,8 @@ from __future__ import annotations
 import time
 from datetime import datetime, timedelta
 
+from . import i18n
+from .i18n import tr
 from . import net
 
 # 来源渠道（插件里的「来源渠道」，字段 isInitByEng）
@@ -35,15 +37,16 @@ class Udesk:
 
     def _q(self, params: dict | None = None) -> dict:
         s = self.get_settings()
-        p = dict(params or {}, language="zh-cn", timeZone=s.get("udesk_timezone") or "Europe/London")
+        # 中间件按 language 返回订单类型等字典和提示信息：跟界面语言走
+        p = dict(params or {}, language="en-us" if i18n.lang() == "en" else "zh-cn", timeZone=s.get("udesk_timezone") or "Europe/London")
         return {k: ("" if v is None else v) for k, v in p.items()}
 
     def _call(self, method: str, path: str, params: dict | None = None, body: dict | None = None):
-        r = net.request("Udesk 中间件", method, f"{self.base}{path}", params=self._q(params), json=body,
+        r = net.request("Udesk", method, f"{self.base}{path}", params=self._q(params), json=body,
                         headers={"Content-Type": "application/json;charset=UTF-8", "Accept": "application/json"})
-        j = net.json_of(net.check("Udesk 中间件", r))
+        j = net.json_of(net.check("Udesk", r))
         if isinstance(j, dict) and j.get("succeed") is False:
-            raise RuntimeError(j.get("message") or "Udesk 中间件处理失败")
+            raise RuntimeError(j.get("message") or tr("Udesk 中间件处理失败"))
         return j.get("data") if isinstance(j, dict) else j
 
     # ---------- 查询 ----------
@@ -55,10 +58,10 @@ class Udesk:
         """按设备编号查客户和设备，用来预填联系人、电话、服务目的地和国家。"""
         no = equipment_no.strip()
         if not no:
-            raise ValueError("请输入设备编号")
+            raise ValueError(tr('请输入设备编号'))
         cust = self._call("GET", "/customer", {"equipmentNo": no}) or {}
         if not cust:
-            raise RuntimeError(f"Udesk 里没有找到设备 {no}")
+            raise RuntimeError(tr('Udesk 里没有找到设备 {{no}}', no=no))
         cc = cust.get("accountCountryCode") or ""
         eq = (self._call("GET", "/equipment", {"equipmentNo": no, "countryCode": cc}) or {}) if cc else {}
         return {
@@ -92,30 +95,30 @@ class Udesk:
         for key, label in (("equipmentId", "设备编号"), ("processType", "订单类型"), ("zzSrvPer", "联系人"),
                            ("zzPerTel", "联系电话"), ("zzeqpLocation", "服务目的地")):
             if not str(f.get(key) or "").strip():
-                errs.append(f"请填写{label}")
+                errs.append(tr('请填写{{label}}', label=tr(label)))
         if str(f.get("isInitByEng", "")).strip() == "":
-            errs.append("请选择来源渠道")
+            errs.append(tr('请选择来源渠道'))
         for key, label in (("zzPerTel", "联系电话"), ("zzeqpLocation", "服务目的地"), ("textZ013", "订单描述")):
             if len(str(f.get(key) or "")) > LIMITS[key]:
-                errs.append(f"{label}最多 {LIMITS[key]} 个字符")
+                errs.append(tr('{{label}}最多 {{n}} 个字符', label=tr(label), n=LIMITS[key]))
         if f.get("processType") == PROCESS_DESC_REQUIRED and not str(f.get("textZ013") or "").strip():
-            errs.append("召请单必须填写订单描述")
+            errs.append(tr('召请单必须填写订单描述'))
         if f.get("processType") == PROCESS_ENGINEER_REQUIRED and not f.get("engineerId"):
-            errs.append("开机单必须选择服务工程师")
+            errs.append(tr('开机单必须选择服务工程师'))
         if f.get("appointmentTime"):
             try:
                 t = datetime.strptime(f["appointmentTime"], "%Y-%m-%d %H:%M")
                 if t < datetime.now() or t > datetime.now() + timedelta(days=30):
-                    errs.append("预约时间只能在现在到 30 天之内")
+                    errs.append(tr('预约时间只能在现在到 30 天之内'))
             except ValueError:
-                errs.append("预约时间格式不对")
+                errs.append(tr('预约时间格式不对'))
         return errs
 
     def create(self, f: dict) -> dict:
         """提交服务订单，返回新单的 SVC 号和 D365 订单号（中间件处理完才有，可能为空）。"""
         agent = str(self.get_settings().get("udesk_agent_id") or "").strip()
         if not agent:
-            raise RuntimeError("请先在「设置」里填写你的 Udesk 坐席 ID（建单时用来标明是谁建的）")
+            raise RuntimeError(tr('请先在「设置」里填写你的 Udesk 坐席 ID（建单时用来标明是谁建的）'))
         errs = self.check(f)
         if errs:
             raise ValueError("；".join(errs))

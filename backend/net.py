@@ -17,6 +17,7 @@ from typing import Any, Iterator
 
 import httpx
 import truststore
+from .i18n import tr
 
 RETRIES = 2
 TIMEOUT = 30
@@ -52,9 +53,9 @@ def _errors(system: str) -> Iterator[None]:
     try:
         yield
     except httpx.TimeoutException as e:
-        raise RuntimeError(f"{system} 响应超时，请稍后再试") from e
+        raise RuntimeError(tr('{{system}} 响应超时，请稍后再试', system=system)) from e
     except httpx.TransportError as e:
-        raise RuntimeError(f"连不上 {system}（{e}），请检查网络") from e
+        raise RuntimeError(tr('连不上 {{system}}（{{e}}），请检查网络', system=system, e=e)) from e
 
 
 def request(system: str, method: str, url: str, **kw) -> httpx.Response:
@@ -80,7 +81,7 @@ def check(system: str, r: httpx.Response) -> httpx.Response:
         msg = (j.get("message") or j.get("requestMessage") or "") if isinstance(j, dict) else ""
     except ValueError:
         msg = ""
-    raise RuntimeError(f"{system} 返回错误 {r.status_code}：{msg or r.reason_phrase}")
+    raise RuntimeError(tr('{{system}} 返回错误 {{status_code}}：{{reason_phrase}}', system=system, status_code=r.status_code, reason_phrase=msg or r.reason_phrase))
 
 
 def json_of(r: httpx.Response) -> Any:

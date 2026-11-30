@@ -22,6 +22,7 @@ import base64
 import json
 import time
 
+from .i18n import tr
 from . import net
 from .browser import NeedLogin
 
@@ -61,7 +62,7 @@ class Sis:
         tok = self.browser.cookie(self.base, TOKEN_COOKIE)
         c = _claims(tok) if tok else {}
         if not c.get("userId") or c.get("exp", 0) < time.time() + 60:
-            raise NeedLogin("SIS 未登录或登录已过期")
+            raise NeedLogin(tr('SIS 未登录或登录已过期'))
         return tok, c
 
     def status(self) -> dict:
@@ -92,7 +93,7 @@ class Sis:
         j = net.json_of(net.check("SIS", r))
         code = str(j.get("code"))
         if code == "10001":
-            raise NeedLogin("SIS 登录已过期")
+            raise NeedLogin(tr('SIS 登录已过期'))
         if code != "0":
             raise RuntimeError(j.get("message") or "SIS 查询失败")
         return j.get("data")
@@ -120,17 +121,17 @@ class Sis:
         tok, c = self._token()
         sess = self.browser.cookie(self.base, SESSION_COOKIE)
         if not sess:
-            raise NeedLogin("SIS 未登录或登录已过期")
+            raise NeedLogin(tr('SIS 未登录或登录已过期'))
         r = net.request("SIS", "POST", f"{self.base}/api-gateway{path}",
                         files={k: (None, str(v)) for k, v in fields.items()},
                         headers={"Accept": "application/json", "Authorization": tok, "Authorization-userId": str(c["userId"]),
                                  "Cookie": f"{SESSION_COOKIE}={sess}"})  # httpx 不建议按请求传 cookies=，直接放请求头
         if r.status_code == 500 and "authHystrix" in r.text:
-            raise NeedLogin("SIS 登录已过期")
+            raise NeedLogin(tr('SIS 登录已过期'))
         j = net.json_of(net.check("SIS", r))
         code = str(j.get("code", "0"))
         if code == "10001":
-            raise NeedLogin("SIS 登录已过期")
+            raise NeedLogin(tr('SIS 登录已过期'))
         if code != "0":
             raise RuntimeError(j.get("message") or "SIS 查询失败")
         return j.get("data") or {}

@@ -18,6 +18,7 @@ import threading
 import zipfile
 from pathlib import Path
 
+from .i18n import tr
 from . import net
 from .db import app_dir
 from .version import __version__
@@ -75,18 +76,18 @@ class Updater:
             can_apply=install_path() is not None,
         )
         if not want:
-            self.state["message"] = "这台电脑的系统暂不支持在线更新（Mac 只支持 Apple 芯片）"
+            self.state["message"] = tr('这台电脑的系统暂不支持在线更新（Mac 只支持 Apple 芯片）')
         elif not self.state["available"]:
-            self.state["message"] = f"已是最新版本（{__version__}）"
+            self.state["message"] = tr('已是最新版本（{{version}}）', version=__version__)
         else:
-            self.state["message"] = f"发现新版本 {self.state['latest']}"
+            self.state["message"] = tr('发现新版本 {{state}}', state=self.state['latest'])
         return dict(self.state)
 
     # ---------- 下载 ----------
     def start_download(self) -> bool:
         if not self.state["available"] or not self._lock.acquire(blocking=False):
             return False
-        self.state.update(phase="downloading", progress=0, message="正在下载新版本…")
+        self.state.update(phase="downloading", progress=0, message=tr('正在下载新版本…'))
         threading.Thread(target=self._download, daemon=True).start()
         return True
 
@@ -107,7 +108,7 @@ class Updater:
                     done += len(chunk)
                     if total:
                         self.state["progress"] = int(done * 100 / total)
-            self.state.update(phase="extracting", message="正在解压…")
+            self.state.update(phase="extracting", message=tr('正在解压…'))
             out = work / "new"
             if sys.platform == "darwin":
                 # ditto 能保留 .app 里的符号链接和可执行权限
@@ -118,11 +119,11 @@ class Updater:
                     z.extractall(out)
                 self._new_path = _find_program(out, "")
             if not self._new_path or not self._new_path.exists():
-                raise RuntimeError("安装包内容不对，没有找到程序")
+                raise RuntimeError(tr('安装包内容不对，没有找到程序'))
             self.state.update(phase="ready", progress=100,
-                              message="新版本已下载，点「立即重启更新」完成更新")
+                              message=tr('新版本已下载，点「立即重启更新」完成更新'))
         except Exception as e:  # noqa: BLE001 - 显示给用户
-            self.state.update(phase="error", message=f"下载失败：{e}")
+            self.state.update(phase="error", message=tr('下载失败：{{e}}', e=e))
         finally:
             self._lock.release()
 
@@ -131,9 +132,9 @@ class Updater:
         """启动替换脚本；调用方随后必须退出本程序，脚本会等本程序退出后替换并重新打开。"""
         dst = install_path()
         if dst is None:
-            raise RuntimeError("开发模式下不能在线更新，请用 git pull 更新代码")
+            raise RuntimeError(tr('开发模式下不能在线更新，请用 git pull 更新代码'))
         if self.state["phase"] != "ready" or not self._new_path:
-            raise RuntimeError("新版本还没有下载完成")
+            raise RuntimeError(tr('新版本还没有下载完成'))
         pid = os.getpid()
         work = self._new_path.parent.parent
         if sys.platform == "win32":
@@ -158,7 +159,7 @@ class Updater:
                 f"rm -rf {q(work)}\n", encoding="utf-8")
             subprocess.Popen(["/bin/sh", str(script)], start_new_session=True, close_fds=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.state.update(phase="restarting", message="正在重启以完成更新…")
+        self.state.update(phase="restarting", message=tr('正在重启以完成更新…'))
 
     def cleanup_old(self):
         """清理上次更新留下的东西：Mac 的 .old 备份，Windows 的下载暂存目录。"""
@@ -264,7 +265,7 @@ def finish_windows_update(pid: int, target: str) -> None:
         ok, msg = True, f"已更新到 {__version__}"
         _log(f"替换完成，共 {len(files)} 个文件")
     except Exception as e:  # noqa: BLE001
-        msg = f"在线更新没有完成：{e}。请关闭软件后，手动下载新版本覆盖安装。"
+        msg = tr('在线更新没有完成：{{e}}。请关闭软件后，手动下载新版本覆盖安装。', e=e)
         _log(f"替换失败：{e!r}")
     try:
         (app_dir() / "update-result.json").write_text(

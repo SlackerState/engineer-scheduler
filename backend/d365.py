@@ -11,6 +11,7 @@ import json
 from datetime import datetime, timezone
 from urllib.parse import quote
 
+from .i18n import join, tr
 from .browser import Browser, NeedLogin
 
 FV = "@OData.Community.Display.V1.FormattedValue"
@@ -75,7 +76,7 @@ async ([id]) => {
       body: JSON.stringify({EntityID: id, EntityName: 'mcs_serviceorder', ActionName: 'ServiceOrderTemplate'})});
     if (r.status === 401) return {status: 401};
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) return {error: 'D365 生成电子工单失败：' + ((j.error && j.error.message) || r.status)};
+    if (!r.ok) return {error: 'D365 生成电子工单失败', detail: String((j.error && j.error.message) || r.status)};
     if (!j.File) return {error: 'D365 里这单没有电子工单模板（服务完工标签页的「文件模板」）'};
     const file = JSON.parse(j.File), data = JSON.parse(j.Data || '{}');
     const MIME = {jpg: 'image/jpg', jpeg: 'image/jpg', png: 'image/png', gif: 'image/gif', bmp: 'image/bmp'};
@@ -95,7 +96,7 @@ async ([id]) => {
     }
     data.ImageData = rows;
     const tpl = await fetch(file.Url, {credentials: 'include'});
-    if (!tpl.ok) return {error: '下载电子工单模板失败（HTTP ' + tpl.status + '）'};
+    if (!tpl.ok) return {error: '下载电子工单模板失败', detail: 'HTTP ' + tpl.status};
     const doc = new window.docxtemplater();
     doc.loadZip(new PizZip(await tpl.arrayBuffer()));
     doc.linebreaks = true;
@@ -111,7 +112,7 @@ async ([id]) => {
     const out = doc.getZip().generate({type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
     return {name: String(file.FileName || id + '.docx').toLowerCase(), b64: (await dataUrl(out)).split(',')[1]};
   } catch (e) {
-    return {error: '生成电子工单出错：' + (e && e.message || e)};
+    return {error: '生成电子工单出错', detail: String(e && e.message || e)};
   }
 }
 """
@@ -125,7 +126,7 @@ class D365:
     def base(self) -> str:
         url = (self.get_settings().get("d365_url") or "").strip().rstrip("/")
         if not url:
-            raise RuntimeError("请先在「设置」里填写 D365 网址")
+            raise RuntimeError(tr('请先在「设置」里填写 D365 网址'))
         return url
 
     def _api(self, path: str) -> str:
@@ -149,8 +150,8 @@ class D365:
     def service_order_word(self, rid: str) -> tuple[str, bytes]:
         """服务订单「服务完工」标签页的「电子工单」Word：和 D365 页面上点「下载 Word」生成的一样。返回 (文件名, 内容)。"""
         r = self.browser.eval_d365(self.base, WORD_JS, [rid.strip("{}").lower()], timeout=240)
-        if r.get("error"):
-            raise RuntimeError(r["error"])
+        if r.get("error"):  # 脚本里的错误是固定的中文原文（可翻译）+ 细节
+            raise RuntimeError(tr(r["error"]) + (f": {r['detail']}" if r.get("detail") else ""))
         return r["name"], base64.b64decode(r["b64"])
 
     def record_url(self, rid: str, entity: str = "mcs_serviceorder") -> str:
@@ -178,15 +179,15 @@ class D365:
         name = p.get("mcs_partfullname") or "配件"
         confirm = float(p.get("mcs_confirmquantity") or 0)
         if qty < 0 or qty > confirm:
-            raise RuntimeError(f"{name} 的消耗数量只能在 0 到确认数量 {confirm:g} 之间")
+            raise RuntimeError(tr('{{name}} 的消耗数量只能在 0 到确认数量 {{confirm}} 之间', name=name, confirm=format(confirm, 'g')))
         if p.get("_mcs_partswriteoffdocid_value"):
-            raise RuntimeError(f"{name} 已核销（{p.get('_mcs_partswriteoffdocid_value' + FV) or '核销单'}），不能再改消耗")
+            raise RuntimeError(tr('{{name}} 已核销（{{get}}），不能再改消耗', name=name, get=p.get('_mcs_partswriteoffdocid_value' + FV) or '核销单'))
         if p.get("_mcs_retunorderid_value"):
-            raise RuntimeError(f"{name} 已在归还单 {p.get('_mcs_retunorderid_value' + FV) or ''} 上，不能再改消耗")
+            raise RuntimeError(tr('{{name}} 已在归还单 {{get}} 上，不能再改消耗', name=name, get=p.get('_mcs_retunorderid_value' + FV) or ''))
         so_id = p.get("_mcs_serviceorder_value")
         so = self.browser.fetch_json(self.base, self._api(f"{ENTITY_SET}({so_id})?$select=mcs_orderstatus,mcs_ordernumber"))
         if so.get("mcs_orderstatus") in CONSUMPTION_LOCKED:
-            raise RuntimeError(f"工单 {so.get('mcs_ordernumber')} 当前状态为「{so.get('mcs_orderstatus' + FV)}」，不能再改配件消耗")
+            raise RuntimeError(tr('工单 {{get}} 当前状态为「{{get2}}」，不能再改配件消耗', get=so.get('mcs_ordernumber'), get2=so.get('mcs_orderstatus' + FV)))
         old = float(p.get("mcs_consumptionquantity") or 0)
         self.browser.fetch_json(self.base, self._api(f"mcs_serviceparts({part_id})"), method="PATCH",
                                 body={"mcs_consumptionquantity": qty}, headers={"If-Match": "*"})
@@ -232,13 +233,13 @@ class D365:
         """给工单新增服务配件（同 D365 快速创建表单：配件、数量、所属工单），items = [{part: {id, no, name}, qty}]。
         行号、确认数量、价格等由 D365 插件生成。逐条新增，某条失败不影响其它条，返回 {added, failed}。"""
         if not items:
-            raise RuntimeError("还没选配件")
+            raise RuntimeError(tr('还没选配件'))
         for it in items:
             if not it.get("qty") or it["qty"] <= 0:
-                raise RuntimeError(f"{it['part'].get('no')} 的数量要大于 0")
+                raise RuntimeError(tr('{{it}} 的数量要大于 0', it=it['part'].get('no')))
         o = self._order_live(rid)
         if o.get("mcs_orderstatus") in FINAL_CODES:
-            raise RuntimeError(f"工单 {o.get('mcs_ordernumber')} 当前状态为「{o.get('mcs_orderstatus' + FV)}」，不能再加配件")
+            raise RuntimeError(tr('工单 {{get}} 当前状态为「{{get2}}」，不能再加配件', get=o.get('mcs_ordernumber'), get2=o.get('mcs_orderstatus' + FV)))
         added, failed = [], []
         for it in items:
             part = it["part"]
@@ -264,9 +265,9 @@ class D365:
         p = self.browser.fetch_json(self.base, self._api(f"mcs_serviceparts({part_id})?$select={sel}"))
         name = p.get("mcs_partfullname") or "配件"
         if p.get("_mcs_repairmaterialorderid_value"):
-            raise RuntimeError(f"{name} 已经在借料单 {p.get('_mcs_repairmaterialorderid_value' + FV) or ''} 上，不能删除")
+            raise RuntimeError(tr('{{name}} 已经在借料单 {{get}} 上，不能删除', name=name, get=p.get('_mcs_repairmaterialorderid_value' + FV) or ''))
         if p.get("_mcs_partswriteoffdocid_value") or p.get("_mcs_retunorderid_value") or (p.get("mcs_consumptionquantity") or 0) > 0:
-            raise RuntimeError(f"{name} 已有消耗、核销或归还记录，不能删除")
+            raise RuntimeError(tr('{{name}} 已有消耗、核销或归还记录，不能删除', name=name))
         self.browser.fetch_json(self.base, self._api(f"mcs_serviceparts({part_id})"), method="DELETE")
         return name
 
@@ -274,12 +275,12 @@ class D365:
         """把工单「是否存在故障」改为是（申请备件的前提），可顺带填故障级别、故障优先级、故障确认时间。"""
         o = self._order_live(rid)
         if o.get("mcs_orderstatus") in FINAL_CODES:
-            raise RuntimeError(f"工单 {o.get('mcs_ordernumber')} 当前状态为「{o.get('mcs_orderstatus' + FV)}」，不能再改")
+            raise RuntimeError(tr('工单 {{get}} 当前状态为「{{get2}}」，不能再改', get=o.get('mcs_ordernumber'), get2=o.get('mcs_orderstatus' + FV)))
         body: dict = {"mcs_existfault": True}
         for key, val in (("mcs_faultlevel", level), ("mcs_faultpriority", priority)):
             if val not in (None, ""):
                 if int(val) not in [x["value"] for x in self._options(key, ENTITY_SET[:-1])]:
-                    raise RuntimeError("故障级别 / 优先级不在 D365 的可选范围内")
+                    raise RuntimeError(tr('故障级别 / 优先级不在 D365 的可选范围内'))
                 body[key] = int(val)
         if confirm_time:
             t = datetime.strptime(confirm_time.replace("T", " ")[:16], "%Y-%m-%d %H:%M")
@@ -297,21 +298,21 @@ class D365:
         st, typ, mode = o.get("mcs_orderstatus"), o.get("mcs_ordertype"), o.get("mcs_serviceordermode")
         stf = o.get("mcs_orderstatus" + FV) or st
         if typ and typ != 80 and not o.get("mcs_existfault"):
-            return "工单「是否存在故障」为否，D365 不允许申请备件"
+            return tr('工单「是否存在故障」为否，D365 不允许申请备件')
         if o.get("_mcs_fullmaintenancecontractid_value") and o.get("mcs_fullmaintenance"):
             c = self.browser.fetch_json(self.base, self._api(
                 f"mcs_fullmaintenancecontracts({o['_mcs_fullmaintenancecontractid_value']})?$select=mcs_contractentity"))
             if c.get("mcs_contractentity") == 2:
-                return "全保合同工单不在这里申请备件"
+                return tr('全保合同工单不在这里申请备件')
         if typ == 40 and o.get("_mcs_dealerid_value"):
-            return "" if st is not None and 70 <= st < 100 else f"工单状态为「{stf}」，只有已接收到现场完工之前可以申请备件"
+            return "" if st is not None and 70 <= st < 100 else tr('工单状态为「{{stf}}」，只有已接收到现场完工之前可以申请备件', stf=stf)
         if mode != 20 and o.get("mcs_offlineoperation") and st == 100:
             return ""
         if typ in (30, 40, 110) and st == 96:
-            return "工单处于「暂停维修」，D365 不允许申请备件"
+            return tr('工单处于「暂停维修」，D365 不允许申请备件')
         if mode == 20:
-            return "服务代理商模式的工单不能在这里申请备件"
-        return "" if st is not None and 70 <= st < 100 else f"工单状态为「{stf}」，只有已接收到现场完工之前可以申请备件"
+            return tr('服务代理商模式的工单不能在这里申请备件')
+        return "" if st is not None and 70 <= st < 100 else tr('工单状态为「{{stf}}」，只有已接收到现场完工之前可以申请备件', stf=stf)
 
     def _writeoff_block(self, o: dict) -> str:
         """同 WriteOffInspection：当前用户在本大区有超期未核销的借料、且催办次数已到上限时给出提醒。"""
@@ -342,8 +343,7 @@ class D365:
             "&$orderby=mcs_unwrittendays desc&$top=1")).get("value", [])
         if det and (det[0].get("mcs_unwrittendays") or 0) > (cfg.get("mcs_unwrittendays") or 0) \
                 and (det[0].get("mcs_remindersnumber") or 0) >= (cfg.get("mcs_remindersnumber") or 0):
-            return (f"提醒：你在本大区有借料超期未核销（最长 {det[0].get('mcs_unwrittendays')} 天），"
-                    "按总部规定要尽快核销；不影响这次申请，若 D365 拒绝会显示原因")
+            return (tr('提醒：你在本大区有借料超期未核销（最长 {{det}} 天），按总部规定要尽快核销；不影响这次申请，若 D365 拒绝会显示原因', det=det[0].get('mcs_unwrittendays')))
         return ""
 
     def apply_check(self, rid: str) -> dict:
@@ -353,7 +353,7 @@ class D365:
         pending = [p for p in parts if not p["material_id"]]
         blockers = [x for x in (self._apply_rule(o),) if x]
         if not pending:
-            blockers.append("没有待申请的配件：请先添加配件（已在借料单上的不会重复申请）")
+            blockers.append(tr('没有待申请的配件：请先添加配件（已在借料单上的不会重复申请）'))
         # 超期未核销：D365 表单脚本里有这条检查，但实际在 D365 网页上并不会拦（用户确认能申请），所以只提醒
         warnings = []
         if not blockers:
@@ -386,11 +386,11 @@ class D365:
             raise RuntimeError("；".join(chk["blockers"]))
         missing = [n for n, k in (("收货人", "receiver"), ("收货电话", "phone"), ("收货地址", "address")) if not chk[k].strip()]
         if missing:
-            raise RuntimeError("请先填写" + "、".join(missing))
+            raise RuntimeError(tr('请先填写{{x}}', x=join(tr(m) for m in missing)))
         pending = {p["id"]: p for p in chk["pending"]}
         keep = set(pending) if part_ids is None else set(part_ids) & set(pending)
         if not keep:
-            raise RuntimeError("请至少勾选一个要申请的配件")
+            raise RuntimeError(tr('请至少勾选一个要申请的配件'))
         data = self.browser.fetch_json(self.base, self._api("Service_ApplyForPartsApi"), method="POST", body={"OrderId": rid})
         res = data.get("Result")
         if isinstance(res, str) and res.strip().startswith("{"):
@@ -454,17 +454,16 @@ class D365:
         name = p.get("mcs_partfullname") or "配件"
         mid = p.get("_mcs_repairmaterialorderid_value")
         if not mid:
-            raise RuntimeError(f"{name} 不在借料单上")
+            raise RuntimeError(tr('{{name}} 不在借料单上', name=name))
         m = self._material_live(mid)
         if m.get("mcs_orderstatus") not in (*MAT_EDITABLE, MAT_CANCELLED):
-            raise RuntimeError(f"借料单 {m.get('mcs_code')} 当前是「{m.get('mcs_orderstatus' + FV) or m.get('mcs_orderstatus')}」，"
-                               "已提交审批的借料单不能移出配件")
+            raise RuntimeError(tr('借料单 {{get}} 当前是「{{get2}}」，已提交审批的借料单不能移出配件', get=m.get('mcs_code'), get2=m.get('mcs_orderstatus' + FV) or m.get('mcs_orderstatus')))
         if p.get("_mcs_partswriteoffdocid_value") or (p.get("mcs_consumptionquantity") or 0) > 0:
-            raise RuntimeError(f"{name} 已有消耗或核销记录，不能移出")
+            raise RuntimeError(tr('{{name}} 已有消耗或核销记录，不能移出', name=name))
         self._unlink_material(part_id)
         if self.browser.fetch_json(self.base, self._api(f"mcs_serviceparts({part_id})?$select=_mcs_repairmaterialorderid_value")) \
                 .get("_mcs_repairmaterialorderid_value"):
-            raise RuntimeError(f"{name} 在 D365 里仍在借料单上，请到 D365 借料单里处理")
+            raise RuntimeError(tr('{{name}} 在 D365 里仍在借料单上，请到 D365 借料单里处理', name=name))
         return name
 
     def _material_live(self, mid: str) -> dict:
@@ -478,15 +477,15 @@ class D365:
         code, typ, st = m.get("mcs_code"), m.get("mcs_type"), m.get("mcs_orderstatus")
         blockers = []
         if st not in (10, 40):
-            blockers.append(f"{code} 当前状态为「{m.get('mcs_orderstatus' + FV)}」，只有已创建或已拒绝的单可以提交审批")
+            blockers.append(tr('{{code}} 当前状态为「{{get}}」，只有已创建或已拒绝的单可以提交审批', code=code, get=m.get('mcs_orderstatus' + FV)))
         if typ == MAT_RETURN:
-            blockers.append("归还单请在 D365 里提交")
+            blockers.append(tr('归还单请在 D365 里提交'))
         # 借料单表单上的必填项（D365 表单会拦着不让保存，接口不拦，所以这里先查）
         empty = [label for key, label in (("mcs_type", "订单类型"), ("mcs_orderreason", "订单原因"),
                                          ("mcs_outboundmethod", "出库方式"), ("_mcs_warehouse_value", "仓库"))
                  if m.get(key) in (None, "")]
         if empty:
-            blockers.append(f"借料单还没填{'、'.join(empty)}，请先在借料单信息里填好保存")
+            blockers.append(tr('借料单还没填{{x}}，请先在借料单信息里填好保存', x=join(tr(e) for e in empty)))
         so = m.get("_mcs_serviceorderid_value")
         in_site = True
         if so:
@@ -494,15 +493,15 @@ class D365:
             in_site = t in (10, 50, 70, 100, 40)
         if not in_site and typ in (20, 40):
             if m.get("_mcs_seller_value") and m.get("_mcs_seller_value") == m.get("_mcs_customer_value"):
-                blockers.append("借料单的销售方和客户相同，D365 不允许提交")
+                blockers.append(tr('借料单的销售方和客户相同，D365 不允许提交'))
             if m.get("_mcs_customer_value"):
                 a = self.browser.fetch_json(self.base, self._api(f"accounts({m['_mcs_customer_value']})?$select=mcs_accountstage"))
                 if a.get("mcs_accountstage") == 1:
-                    blockers.append("客户还是潜在客户，D365 不允许提交审批")
+                    blockers.append(tr('客户还是潜在客户，D365 不允许提交审批'))
         n = len(self.browser.fetch_json(self.base, self._api(
             f"mcs_serviceparts?$select=mcs_servicepartid&$filter={quote(f'_mcs_repairmaterialorderid_value eq {mid}')}")).get("value", []))
         if not n:
-            blockers.append("借料单上没有配件")
+            blockers.append(tr('借料单上没有配件'))
         warnings = []
         if not blockers:
             res = self._action("Service_CheckPartsReplacementInfoApi", {"OrderId": mid})
@@ -544,7 +543,7 @@ class D365:
             others = self.browser.fetch_json(self.base, self._api(
                 f"mcs_repairmaterialorders?$select=mcs_code,_mcs_warehouse_value&$filter={quote(flt)}")).get("value", [])
             if others:
-                lock = "这张工单已有其它借料单（" + "、".join(o.get("mcs_code") or "" for o in others[:3]) + "），D365 锁定卖方/工厂/仓库与它们一致"
+                lock = tr('这张工单已有其它借料单（{{codes}}），D365 锁定卖方/工厂/仓库与它们一致', codes=join(o.get("mcs_code") or "" for o in others[:3]))
                 # 仓库要和它们一致：这张单的仓库还空着时就用它们的
                 lock_wh = next((o["_mcs_warehouse_value"] for o in others if o.get("_mcs_warehouse_value")), "")
         whs = []
@@ -579,7 +578,7 @@ class D365:
     def save_material(self, mid: str, data: dict) -> dict:
         cur = self.material_form(mid)
         if not cur["editable"]:
-            raise RuntimeError(f"借料单 {cur['code']} 当前状态为「{cur['status']}」，只有已创建或已拒绝时可以修改")
+            raise RuntimeError(tr('借料单 {{cur}} 当前状态为「{{cur2}}」，只有已创建或已拒绝时可以修改', cur=cur['code'], cur2=cur['status']))
         body: dict = {}
         if "reason" in data and (data["reason"] or "") != cur["reason"]:
             body["mcs_reasonforapplication"] = data["reason"] or None
@@ -589,14 +588,14 @@ class D365:
                                 ("partial", "mcs_acceptpartialshipment", cur["partials"])):
             if data.get(key) not in (None, "") and int(data[key]) != cur[key]:
                 if int(data[key]) not in [o["value"] for o in opts]:
-                    raise RuntimeError("选项不在 D365 的可选范围内")
+                    raise RuntimeError(tr('选项不在 D365 的可选范围内'))
                 body[attr] = int(data[key])
         wh = data.get("warehouse_id")
         if wh and wh != cur["warehouse_id"]:
             if cur["warehouse_lock"] and wh != cur["defaults"]["warehouse_id"]:
                 raise RuntimeError(cur["warehouse_lock"])
             if wh not in [w["id"] for w in cur["warehouses"]]:
-                raise RuntimeError("这个仓库不属于借料单的发货工厂")
+                raise RuntimeError(tr('这个仓库不属于借料单的发货工厂'))
             body["mcs_warehouse@odata.bind"] = f"/mcs_warehouses({wh})"
         if body:
             self.browser.fetch_json(self.base, self._api(f"mcs_repairmaterialorders({mid})"), method="PATCH",
@@ -624,9 +623,9 @@ class D365:
     # Service_GetServicePartListApi 给出，核销调 Service_PartsWriteOffApi，Type 1 = 免费核销，2 = 报单核销
     def _writeoff_rule(self, o: dict) -> str:
         if o.get("mcs_serviceordermode") == 20:
-            return "服务代理商模式的工单不能在这里核销"
+            return tr('服务代理商模式的工单不能在这里核销')
         if o.get("mcs_orderstatus") != 110:
-            return f"工单状态为「{o.get('mcs_orderstatus' + FV) or o.get('mcs_orderstatus')}」，D365 只允许「服务完工」后核销配件"
+            return tr('工单状态为「{{get}}」，D365 只允许「服务完工」后核销配件', get=o.get('mcs_orderstatus' + FV) or o.get('mcs_orderstatus'))
         return ""
 
     def writeoff_list(self, rid: str) -> dict:
@@ -639,16 +638,16 @@ class D365:
 
     def writeoff(self, rid: str, part_ids: list[str], kind: int) -> int:
         if kind not in (1, 2):
-            raise RuntimeError("核销类型不对")
+            raise RuntimeError(tr('核销类型不对'))
         if not part_ids:
-            raise RuntimeError("请选择要核销的配件")
+            raise RuntimeError(tr('请选择要核销的配件'))
         chk = self.writeoff_list(rid)
         if chk["blocker"]:
             raise RuntimeError(chk["blocker"])
         ok = {x["id"] for x in chk["items"]}
         bad = [x for x in part_ids if x not in ok]
         if bad:
-            raise RuntimeError("有配件已经不在 D365 的可核销列表里了，请刷新后重选")
+            raise RuntimeError(tr('有配件已经不在 D365 的可核销列表里了，请刷新后重选'))
         self._action("Service_PartsWriteOffApi", {"PartsWriteOffParame": json.dumps(
             {"OrderId": rid, "ServicePartList": part_ids, "Type": str(kind)})})
         return len(part_ids)
@@ -716,15 +715,15 @@ class D365:
         cur = self._live(rid)
         code, no = cur.get("mcs_orderstatus"), cur.get("mcs_ordernumber")
         if cur.get("mcs_approvalstatus") in (20, 81, 90, 110, 130):
-            raise RuntimeError(f"{no} 正在审批中，D365 不允许转派")
+            raise RuntimeError(tr('{{no}} 正在审批中，D365 不允许转派', no=no))
         if code == 10:
             action, verb = "Service_DispatchEngineerApi", "派工"
         elif code in (20, 70):
             if (cur.get("_mcs_engineer_value") or "").lower() == person_id.lower():
-                raise RuntimeError(f"{no} 已经派给这位工程师了")
+                raise RuntimeError(tr('{{no}} 已经派给这位工程师了', no=no))
             action, verb = "Service_TransferEngineerApi", "转派"
         else:
-            raise RuntimeError(f"{no} 当前状态为「{cur.get('mcs_orderstatus' + FV)}」，D365 只允许在已创建/已派工/已接收时派工或转派")
+            raise RuntimeError(tr('{{no}} 当前状态为「{{get}}」，D365 只允许在已创建/已派工/已接收时派工或转派', no=no, get=cur.get('mcs_orderstatus' + FV)))
         self._action(action, {"DispatchParame": json.dumps({"personid": person_id, "orderid": rid})})
         return verb
 
@@ -732,8 +731,7 @@ class D365:
         """改预约上门时间：D365 表单只允许「已创建」状态修改（CC 角色除外），并累加修改次数。"""
         cur = self._live(rid)
         if cur.get("mcs_orderstatus") != 10:
-            raise RuntimeError(f"{cur.get('mcs_ordernumber')} 当前状态为「{cur.get('mcs_orderstatus' + FV)}」，"
-                               "D365 只允许在「已创建」时修改预约上门时间，请在 D365 里由 CC 修改")
+            raise RuntimeError(tr('{{get}} 当前状态为「{{get2}}」，D365 只允许在「已创建」时修改预约上门时间，请在 D365 里由 CC 修改', get=cur.get('mcs_ordernumber'), get2=cur.get('mcs_orderstatus' + FV)))
         body = {"mcs_appointmenttime": local_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
         if cur.get("mcs_appointmenttime"):
             body["mcs_appointmenttimechangenumber"] = int(cur.get("mcs_appointmenttimechangenumber") or 0) + 1
