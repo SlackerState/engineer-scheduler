@@ -804,7 +804,7 @@ async function loadBorrows() {
       <td class="nowrap"><span class="mono">${esc(b.service_order_no || '')}</span><div class="sub-line mono">${esc(b.udesk_no || '')}</div></td>
       <td class="cust"><div class="clamp" title="${esc(b.customer || '')}">${esc(b.customer || '')}</div></td><td class="nowrap">${esc(b.engineer || '')}</td>
       <td class="nowrap">${esc((b.created || '').slice(0, 10))}${b.days != null ? `<div class="muted small">${t('{{n}} 天前', {n: b.days})}</div>` : ''}</td>
-      <td class="parts-cell">${b.parts.map(p => `<div class="part-line"><span><span class="mono small">${esc(p.part_no)}</span> ${esc(p.name)}</span>
+      <td class="parts-cell">${b.parts.map(p => `<div class="part-line"><span><span class="mono small">${esc(p.part_no)}</span> ${esc(p.name)}${lineShipHtml(p, b)}</span>
         <span class="nowrap num"><b class="${p.remaining_qty > 0 ? 'warn' : 'muted'}">${qty(p.remaining_qty)}</b> / ${qty(p.quantity)}</span></div>`).join('') || '<span class="muted">—</span>'}</td>
       <td class="nowrap">${b.returns.map(x => `<div class="mono small">${esc(x.code)} <span class="muted">${esc(x.status)}</span></div>`).join('') || '<span class="muted">—</span>'}</td>
       <td class="nowrap">${esc(b.d365_status || tt(b.order_status) || '')}</td></tr>`).join('') + '</tbody>'
@@ -833,6 +833,16 @@ const hasErp = b => b.sap_number && b.status_code !== 60;
 // 借料单发货状态（D365「发货状态」：Not Shipped / Partially Shipped / Shipped）。还没审批通过或已取消的单不显示
 const shipHtml = b => !b.shipment || [10, 20, 40, 60].includes(b.status_code) ? ''
   : `<span class="tag ship-${/^(shipped|已发货)$/i.test(b.shipment) ? 'ok' : 'wait'}" title="${t('D365 发货状态')}">${esc(b.shipment)}</span>`;
+
+// 借料单部分发货时，每行配件发了没有（D365 每行的「发货数量」和确认数量比）：发全 / 发了一部分 / 还没发
+const isPartial = m => !!m && !!m.shipment && !/^(shipped|已发货|not shipped|未发货)$/i.test(m.shipment) && ![10, 20, 40, 60].includes(m.status_code);
+function lineShipHtml(p, m) {
+  if (!isPartial(m)) return '';
+  const sent = Number(p.shipped_qty || 0), need = Number(p.confirm_qty || p.quantity || 0);
+  if (need > 0 && sent >= need) return ` <span class="tag ship-ok">${t('已发货')}</span>`;
+  if (sent > 0) return ` <span class="tag ship-wait" title="${t('已发数量 / 确认数量')}">${esc(t('已发 {{s}}/{{n}}', {s: qty(sent), n: qty(need)}))}</span>`;
+  return ` <span class="tag ship-wait">${t('未发货')}</span>`;
+}
 
 function borrowEmailText(eng, list) {
   return `Hi Team,\n\nPlease can you give these to ${eng}\n` +
@@ -1591,6 +1601,7 @@ async function loadOrderParts(oid, refresh) {
         <td class="${p.remaining_qty > 0 ? 'warn' : ''}">${qty(p.remaining_qty)}</td>
         <td>${p.is_charge ? `<span class="badge b-处理中">${t('收费')}</span>` : `<span class="muted">${t('否')}</span>`}</td>
         <td class="nowrap">${esc(p.total_text)}</td><td class="mono small nowrap">${p.material_id ? esc(p.material_code)
+          + lineShipHtml(p, matOf(p))
           + ((matOf(p) || {}).status_code === 60 ? ' <span class="tag">借料单已取消</span>' : '') + (partsWritable && releasable(p)
           ? ((matOf(p) || {}).status_code === 60
             ? ` <button class="link" data-release-part="${esc(p.id)}" data-code="${esc(p.material_code)}" data-reapply title="借料单已取消：把配件放回待申请，再申请借料">重新申请</button>`

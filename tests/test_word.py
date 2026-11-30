@@ -48,3 +48,13 @@ class FindParts(unittest.TestCase):
         self.assertEqual(r["found"][0], {"id": "id-a", "no": "A820101", "name": "Seal"})
         self.assertEqual(r["missing"], ["NOPE1", "X1"], "D365 里已删除的物料也算没找到")
         self.assertEqual(browser.fetch_json.call_count, 1, "25 个以内一次查完")
+
+
+class PartShipment(unittest.TestCase):
+    def test_line_shipped_quantity_is_synced(self):
+        # 借料单部分发货时要看出每行发了没有：同步 D365 服务配件的「发货数量」
+        from backend.d365 import PART_SELECT, normalize_part
+        self.assertIn("mcs_shipmentquantity", PART_SELECT)
+        base = {"mcs_servicepartid": "p1", "mcs_confirmquantity": 3}
+        self.assertEqual(normalize_part({**base, "mcs_shipmentquantity": 1})["shipped_qty"], 1)
+        self.assertIsNone(normalize_part(base)["shipped_qty"], "还没发货是空，不当成 0 件")

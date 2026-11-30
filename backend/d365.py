@@ -747,7 +747,7 @@ PART_SELECT = [
     "mcs_servicepartid", "_mcs_serviceorder_value", "_mcs_part_value", "mcs_partfullname", "mcs_quantity",
     "mcs_confirmquantity", "mcs_remainingquantity", "mcs_consumptionquantity", "mcs_ischarge", "mcs_price",
     "mcs_discount", "mcs_totalamount", "_mcs_repairmaterialorderid_value", "_mcs_partswriteoffdocid_value",
-    "_mcs_retunorderid_value", "createdon", "modifiedon",
+    "_mcs_retunorderid_value", "createdon", "modifiedon", "mcs_shipmentquantity",
 ]
 MATERIAL_SELECT = [
     "mcs_repairmaterialorderid", "_mcs_serviceorderid_value", "mcs_code", "mcs_type", "mcs_orderstatus",
@@ -793,6 +793,8 @@ def normalize_part(r: dict) -> dict:
         "material_id": r.get("_mcs_repairmaterialorderid_value") or "",
         "material_code": _fv(r, "_mcs_repairmaterialorderid_value"),
         "created": to_local(r.get("createdon")), "modified": to_local(r.get("modifiedon")),
+        # 这一行实际发了多少（D365「发货数量」）：借料单部分发货时，看出哪个配件发了、哪个没发；还没发货是空
+        "shipped_qty": r.get("mcs_shipmentquantity"),
     }
 
 

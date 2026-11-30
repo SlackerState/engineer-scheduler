@@ -854,5 +854,7 @@
   "小更新包和本机程序对不上，请改用完整安装包更新": "The update package doesn't match this installation; please use the full installer",
   "已更新到 {{v}}": "Updated to {{v}}",
   "小更新": "Quick update",
-  "只下载改动的代码和界面，几秒钟下完，程序快速重启一下就是新版本。": "Only the changed code and screens are downloaded, which takes a few seconds; the app restarts quickly on the new version."
+  "只下载改动的代码和界面，几秒钟下完，程序快速重启一下就是新版本。": "Only the changed code and screens are downloaded, which takes a few seconds; the app restarts quickly on the new version.",
+  "已发 {{s}}/{{n}}": "Shipped {{s}}/{{n}}",
+  "已发数量 / 确认数量": "Shipped / confirmed quantity"
 }

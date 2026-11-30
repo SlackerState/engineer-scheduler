@@ -61,7 +61,7 @@ def borrows(db: DB, order_d365_id: str | None = None) -> list[dict]:
         params.append(order_d365_id)
     out = []
     for m in db.q(sql + " ORDER BY m.created", params):
-        items = db.q("SELECT part_no, name, quantity, confirm_qty, remaining_qty, is_charge FROM parts "
+        items = db.q("SELECT part_no, name, quantity, confirm_qty, remaining_qty, is_charge, shipped_qty FROM parts "
                      "WHERE material_id = ? ORDER BY part_no", (m["id"],))
         remaining = sum(p["remaining_qty"] or 0 for p in items)
         returns = db.q("SELECT code, status, return_status, created FROM material_orders WHERE borrow_id = ? "

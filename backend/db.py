@@ -150,7 +150,8 @@ CREATE TABLE IF NOT EXISTS parts (
     material_id TEXT DEFAULT '',
     material_code TEXT DEFAULT '',
     created TEXT DEFAULT '',
-    modified TEXT DEFAULT ''
+    modified TEXT DEFAULT '',
+    shipped_qty REAL               -- D365「发货数量」：这一行实际发了多少（还没发货为空）
 );
 CREATE INDEX IF NOT EXISTS ix_parts_order ON parts(order_d365_id);
 -- D365 领料/借料/归还单（mcs_repairmaterialorder），只读同步
@@ -235,7 +236,7 @@ class DB:
                 self.conn.execute("ALTER TABLE orders ADD COLUMN search_only INTEGER NOT NULL DEFAULT 0")
             cols = {r[1] for r in self.conn.execute("PRAGMA table_info(parts)")}
             for name, ddl in (("consumption_qty", "REAL DEFAULT 0"), ("writeoff_doc", "TEXT DEFAULT ''"),
-                              ("return_order", "TEXT DEFAULT ''")):
+                              ("return_order", "TEXT DEFAULT ''"), ("shipped_qty", "REAL")):
                 if name not in cols:
                     self.conn.execute(f"ALTER TABLE parts ADD COLUMN {name} {ddl}")
             cols = {r[1] for r in self.conn.execute("PRAGMA table_info(material_orders)")}

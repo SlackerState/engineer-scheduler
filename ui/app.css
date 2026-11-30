@@ -303,7 +303,7 @@ td.st-blank { color: var(--muted); }
 
 /* ---------- 工单详情抽屉 ---------- */
 .scrim { position: fixed; inset: 0; background: rgba(29, 35, 48, .18); z-index: 39; }
-.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(640px, 94vw); background: var(--bg); box-shadow: var(--shadow-pop); z-index: 40; overflow: auto; padding: 0 20px 20px; display: grid; gap: 12px; align-content: start; border-left: 1px solid var(--line); }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(720px, 94vw); background: var(--bg); box-shadow: var(--shadow-pop); z-index: 40; overflow: auto; padding: 0 20px 20px; display: grid; gap: 12px; align-content: start; border-left: 1px solid var(--line); }
 .drawer > h2 { position: sticky; top: 0; z-index: 5; margin: 0 -20px; padding: 14px 20px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: 16px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .drawer > h2 .x { margin-left: auto; }
 .drawer .card { box-shadow: none; }
