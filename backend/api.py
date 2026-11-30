@@ -408,8 +408,8 @@ class Api:
         """一次加多项其他费用：items = [{fee: {id, code, name}, qty, description}]。"""
         o = self._d365_order(oid)
         r = self._d365_call(self._d365.add_other_fees, o["d365_id"],
-                            [{"fee": it["fee"], "qty": float(it.get("qty") or 0), "description": it.get("description") or ""}
-                             for it in items or []])
+                            [{"fee": it["fee"], "qty": float(it.get("qty") or 0), "description": it.get("description") or "",
+                              "price": None if it.get("price") in (None, "") else float(it["price"])} for it in items or []])
         return {**self.order_fees(oid), **r}
 
     # ---------- 故障诊断 → 故障代码（故障部位从 SIS 整机结构里选，直接读写 D365） ----------
@@ -442,6 +442,14 @@ class Api:
         o = self._d365_order(oid)
         r = self._d365_call(self._d365.add_fault_code, o["d365_id"], fault or {})
         return {**self.order_faults(oid), "added": r}
+
+    @_keeps_order
+    def update_order_fee(self, oid, fee_id, qty=None, price=None):
+        """改其他费用的数量 / 单价（写回 D365，金额由 D365 重算）。"""
+        o = self._d365_order(oid)
+        self._d365_call(self._d365.update_other_fee, o["d365_id"], fee_id,
+                        None if qty in (None, "") else float(qty), None if price in (None, "") else float(price))
+        return self.order_fees(oid)
 
     @_keeps_order
     def delete_order_part(self, oid, part_id):

@@ -313,7 +313,8 @@ class D365:
         return out
 
     def add_other_fees(self, rid: str, items: list[dict]) -> dict:
-        """新增其他费用：items = [{fee: {id, code, name}, qty, description}]。逐条新增，某条失败不影响其它条。"""
+        """新增其他费用：items = [{fee: {id, code, name}, qty, price（可选）, description}]。逐条新增，某条失败不影响其它条。
+        填了单价的：先按价格表建好，再把单价改成填的（同在 D365 里建好后手工改单价；新建时 D365 插件会按价格表重算单价）。"""
         if not items:
             raise RuntimeError(tr('还没选费用'))
         for it in items:
@@ -332,8 +333,11 @@ class D365:
             if (it.get("description") or "").strip():
                 body["mcs_description"] = it["description"].strip()[:100]
             try:
-                r = self.browser.fetch_json(self.base, self._api("mcs_serviceotherfees?$select=mcs_name,mcs_amount"),
+                r = self.browser.fetch_json(self.base, self._api("mcs_serviceotherfees?$select=mcs_serviceotherfeeid,mcs_name,mcs_amount"),
                                             method="POST", body=body, headers={"Prefer": "return=representation"})
+                if it.get("price") is not None:
+                    self.browser.fetch_json(self.base, self._api(f"mcs_serviceotherfees({r['mcs_serviceotherfeeid']})"),
+                                            method="PATCH", body={"mcs_price": float(it["price"])}, headers={"If-Match": "*"})
             except NeedLogin:
                 raise
             except Exception as e:  # noqa: BLE001 - 记下来，接着加其它的
@@ -446,6 +450,26 @@ class D365:
         except Exception:  # noqa: BLE001 - 维修代码没匹配上不影响故障代码；D365 里可以再改
             repair_ok = False
         return {"id": fid, "no": r.get("mcs_name") or "", "repair_code_matched": repair_ok}
+
+    def update_other_fee(self, rid: str, fee_id: str, qty: float | None = None, price: float | None = None) -> None:
+        """改其他费用的数量 / 单价，金额由 D365 插件重算。能改的状态同 D365 表单（serviceotherfee.js）：
+        工单没取消、服务完工之前（含现场完工），之后整张表单只读。"""
+        if qty is None and price is None:
+            return
+        if qty is not None and qty <= 0:
+            raise RuntimeError(tr('数量要大于 0'))
+        if price is not None and price < 0:
+            raise RuntimeError(tr('单价不能小于 0'))
+        o = self._order_live(rid)
+        st = o.get("mcs_orderstatus") or 0
+        if st == 15 or st > 100:
+            raise RuntimeError(tr('工单 {{no}} 当前状态为「{{s}}」，D365 不允许再改其他费用', no=o.get("mcs_ordernumber"), s=o.get("mcs_orderstatus" + FV)))
+        body = {}
+        if qty is not None:
+            body["mcs_quantity"] = float(qty)
+        if price is not None:
+            body["mcs_price"] = float(price)
+        self.browser.fetch_json(self.base, self._api(f"mcs_serviceotherfees({fee_id})"), method="PATCH", body=body, headers={"If-Match": "*"})
 
     def delete_part(self, part_id: str) -> str:
         """删掉还没申请（不在借料单上）、没核销、没消耗的服务配件。"""

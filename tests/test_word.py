@@ -85,6 +85,36 @@ class OtherFees(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 d.add_other_fees("so1", [{"fee": {"id": "f1", "code": "YSS"}, "qty": 1}])
 
+    def test_add_with_own_price_patches_price_after_create(self):
+        # 填了单价：先建（D365 按价格表定价），再把单价改成填的（同在 D365 表单里改单价）
+        d, browser = self.d365()
+        browser.fetch_json.side_effect = lambda base, url, **kw: (
+            {"mcs_orderstatus": 70, "mcs_ordernumber": "2611000001"} if "$select=mcs_ordernumber" in url
+            else {"mcs_serviceotherfeeid": "of1", "mcs_name": "Mileage fee", "mcs_amount": 82.5})
+        d.add_other_fees("so1", [{"fee": {"id": "f1", "code": "YSM", "name_en": "Mileage fee"}, "qty": 110, "price": 0.9}])
+        last = browser.fetch_json.call_args_list[-1]
+        self.assertIn("mcs_serviceotherfees(of1)", last.args[1])
+        self.assertEqual((last.kwargs["method"], last.kwargs["body"]), ("PATCH", {"mcs_price": 0.9}))
+
+    def test_update_quantity_and_price_until_service_completion(self):
+        # 同 D365 费用表单：没取消、服务完工之前可以改数量和单价，金额由 D365 重算
+        d, browser = self.d365(100)  # 现场完工也能改
+        d.update_other_fee("so1", "of1", qty=3, price=120)
+        last = browser.fetch_json.call_args_list[-1]
+        self.assertIn("mcs_serviceotherfees(of1)", last.args[1])
+        self.assertEqual((last.kwargs["method"], last.kwargs["body"]), ("PATCH", {"mcs_quantity": 3.0, "mcs_price": 120.0}))
+        d.update_other_fee("so1", "of1", price=0)
+        self.assertEqual(browser.fetch_json.call_args_list[-1].kwargs["body"], {"mcs_price": 0.0})
+        for st in (15, 105, 110):
+            d, browser = self.d365(st)
+            with self.assertRaises(RuntimeError):
+                d.update_other_fee("so1", "of1", qty=2)
+            self.assertFalse(any(c.kwargs.get("method") == "PATCH" for c in browser.fetch_json.call_args_list))
+        d, _ = self.d365()
+        for kw in ({"qty": 0}, {"price": -1}):
+            with self.assertRaises(RuntimeError):
+                d.update_other_fee("so1", "of1", **kw)
+
 
 class FaultCodes(unittest.TestCase):
     PATH = [{"code": "STH100000060", "name_en": "Telehandler", "name_zh": "伸缩臂叉车主体"},

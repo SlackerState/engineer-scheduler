@@ -917,5 +917,18 @@
   "产品性能": "Product Performance",
   "无关联工时": "No associated labour",
   "失效": "Failure",
-  "故障": "Fault"
+  "故障": "Fault",
+  "单价默认按 D365 价格表；数量、单价可以直接改，改完点保存，金额由 D365 重算；删除请到 D365 里操作": "The unit price comes from the D365 price list by default. You can change the quantity and unit price here and click Save; D365 recalculates the amount. To delete a fee, use D365.",
+  "数量要大于 0": "The quantity must be more than 0",
+  "单价不能小于 0": "The unit price can't be negative",
+  "数量 {{a}} → {{b}}": "Quantity {{a}} → {{b}}",
+  "单价 {{a}} → {{b}}": "Unit price {{a}} → {{b}}",
+  "把「{{name}}」改为：": "Change \"{{name}}\" to:",
+  "直接写入 D365，金额由 D365 重算。": "This is written to D365 and D365 recalculates the amount.",
+  "已写入 D365": "Saved to D365",
+  "按价格表": "Price list",
+  "留空 = 按 D365 价格表": "Leave empty to use the D365 price list",
+  "没填单价的按 D365 价格表算，金额由 D365 算。": "Lines without a unit price use the D365 price list; D365 works out the amounts.",
+  "同 D365 工单「服务项目 → 其他费用」：选费用类型、填数量（工时、路途按小时，里程按英里）。单价不填就按 D365 价格表，填了就用你填的；金额由 D365 算。": "Same as Service Item → Other Fee on the D365 order: choose the fee type and enter the quantity (hours for labour and travel, miles for mileage). Leave the unit price empty to use the D365 price list, or enter your own; D365 works out the amount.",
+  "工单 {{no}} 当前状态为「{{s}}」，D365 不允许再改其他费用": "Order {{no}} is \"{{s}}\"; D365 no longer allows changing other fees"
 }

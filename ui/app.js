@@ -1679,7 +1679,8 @@ async function loadOrderParts(oid, refresh) {
 // ======================= 工单详情：服务项目 → 其他费用（工时费、路途时间费、里程费等） =======================
 // 直接读写 D365：选费用类型、填数量，单价和金额由 D365 按价格表算。能加的状态同 D365：已派工之后、现场完工及以前
 const feeName = f => (LANG === 'en' ? f.name_en || f.name_zh : f.name_zh || f.name_en) || f.code || f.type || '';
-const feesOpen = code => code > 20 && code <= 100;
+const feesOpen = code => code > 20 && code <= 100;          // 能新增：同 D365 子表「新建」按钮
+const feesEditable = code => code !== 15 && code <= 100;     // 能改数量 / 单价：同 D365 费用表单（取消或服务完工后只读）
 
 async function loadOrderFees(oid) {
   const box = $('#od-fees'); if (!box) return;
@@ -1693,21 +1694,45 @@ async function loadOrderFees(oid) {
   box.innerHTML = `<div class="row"><span class="muted small">${t('共 {{n}} 项，合计', {n: r.fees.length})} <b>${esc(cur)}${total.toFixed(2)}</b></span>
       <button class="link" id="od-fees-refresh" style="margin-left:auto">${ic('refresh', 'sm')} ${t('从 D365 刷新')}</button></div>
     ${feesOpen(code) ? `<div class="row"><button id="od-fee-add">${ic('plus')}${t('添加费用')}</button>
-      <span class="muted small">${t('单价和金额由 D365 按价格表算；改数量、删除请到 D365 里操作')}</span></div>`
+      <span class="muted small">${t('单价默认按 D365 价格表；数量、单价可以直接改，改完点保存，金额由 D365 重算；删除请到 D365 里操作')}</span></div>`
       : `<div class="muted small">${esc(t('当前状态 D365 不允许加其他费用（派工之后、现场完工及以前才可以）'))}</div>`}
-    ${r.fees.length ? `<table class="grid compact"><thead><tr><th>${t('费用')}</th><th>${t('数量')}</th><th>${t('单价')}</th><th>${t('金额')}</th><th>${t('收费')}</th></tr></thead><tbody>` +
-      r.fees.map(f => `<tr><td><span class="tag" style="margin:0 4px 0 0">${esc(f.type)}</span>${esc(feeName(f))}${f.description ? `<div class="sub-line" data-raw>${esc(f.description)}</div>` : ''}</td>
-        <td class="num">${qty(f.qty)}</td><td class="num nowrap">${esc(f.price_text)}</td><td class="num nowrap"><b>${esc(f.amount_text)}</b></td>
-        <td>${f.is_charge ? `<span class="badge b-处理中">${t('收费')}</span>` : `<span class="muted">${t('否')}</span>`}</td></tr>`).join('') + '</tbody></table>'
+    ${r.fees.length ? `<table class="grid compact fees-tb"><thead><tr><th>${t('费用')}</th><th>${t('数量')}</th><th>${t('单价')}</th><th>${t('金额')}</th><th>${t('收费')}</th><th></th></tr></thead><tbody>` +
+      r.fees.map(f => `<tr data-fee="${esc(f.id)}" data-name="${esc(feeName(f))}"><td><span class="tag" style="margin:0 4px 0 0">${esc(f.type)}</span>${esc(feeName(f))}${f.description ? `<div class="sub-line" data-raw>${esc(f.description)}</div>` : ''}</td>
+        ${feesEditable(code)
+          ? `<td><input type="number" class="fq" min="0" step="0.01" value="${f.qty}" data-old="${f.qty}" title="${t('数量')}"></td>
+             <td class="nowrap">${esc(cur)}<input type="number" class="fp" min="0" step="0.01" value="${f.price}" data-old="${f.price}" title="${t('单价')}"></td>`
+          : `<td class="num">${qty(f.qty)}</td><td class="num nowrap">${esc(f.price_text)}</td>`}
+        <td class="num nowrap"><b>${esc(f.amount_text)}</b></td>
+        <td>${f.is_charge ? `<span class="badge b-处理中">${t('收费')}</span>` : `<span class="muted">${t('否')}</span>`}</td>
+        <td>${feesEditable(code) ? `<button class="link" data-save-fee hidden>${t('保存')}</button>` : ''}</td></tr>`).join('') + '</tbody></table>'
       : `<div class="muted small">${t('这单还没有其他费用')}</div>`}`;
   $('#od-fees-refresh').onclick = () => loadOrderFees(oid);
+  // 改数量 / 单价：数值变了才显示「保存」；确认后写回 D365，金额由 D365 重算
+  const changed = tr => [['.fq'], ['.fp']].some(([c]) => Number($(c, tr).value) !== Number($(c, tr).dataset.old));
+  box.oninput = e => { const tr = e.target.closest('tr[data-fee]'); if (tr && $('.fq', tr)) $('[data-save-fee]', tr).hidden = !changed(tr); };
+  box.onclick = async e => {
+    if (!e.target.matches('[data-save-fee]')) return;
+    const tr = e.target.closest('tr[data-fee]'), q = $('.fq', tr), pr = $('.fp', tr);
+    const nq = Number(q.value), np = Number(pr.value);
+    if (!(nq > 0)) { toast(t('数量要大于 0'), true); return; }
+    if (!(np >= 0) || pr.value === '') { toast(t('单价不能小于 0'), true); return; }
+    const parts = [];
+    if (nq !== Number(q.dataset.old)) parts.push(t('数量 {{a}} → {{b}}', {a: q.dataset.old, b: nq}));
+    if (np !== Number(pr.dataset.old)) parts.push(t('单价 {{a}} → {{b}}', {a: cur + pr.dataset.old, b: cur + np}));
+    if (!await ask(t('把「{{name}}」改为：', {name: tr.dataset.name}) + '\n' + parts.join('\n') + '\n\n' + t('直接写入 D365，金额由 D365 重算。'), t('写入 D365'))) return;
+    e.target.disabled = true;
+    const res = await safe(() => api('update_order_fee', oid, tr.dataset.fee,
+      nq !== Number(q.dataset.old) ? nq : null, np !== Number(pr.dataset.old) ? np : null));
+    if (res) toast(t('已写入 D365'));
+    loadOrderFees(oid);
+  };
   if ($('#od-fee-add')) $('#od-fee-add').onclick = () => addFeeDialog(oid);
 }
 
 // 添加费用：常用的费用类型（这些币种的工单上最近用得最多的）是快捷按钮，其它在下拉框里搜；可以一次加好几项
 function addFeeDialog(oid) {
   modal(`<h2>${t('添加费用')}</h2>
-    <p class="muted small" style="margin:0">${t('同 D365 工单「服务项目 → 其他费用」：选费用类型、填数量（工时、路途按小时，里程按英里），单价和金额由 D365 按价格表算。')}</p>
+    <p class="muted small" style="margin:0">${t('同 D365 工单「服务项目 → 其他费用」：选费用类型、填数量（工时、路途按小时，里程按英里）。单价不填就按 D365 价格表，填了就用你填的；金额由 D365 算。')}</p>
     <div id="af-body"><div class="empty">${t('正在从 D365 读取费用类型…')}</div></div>
     <div class="actions"><button data-close>${t('取消')}</button><button class="primary" id="af-ok" disabled>${t('添加到 D365 工单')}</button></div>`, async (box, close) => {
     $('[data-close]', box).onclick = close;
@@ -1726,16 +1751,17 @@ function addFeeDialog(oid) {
     const render = () => {
       $('#af-ok', box).disabled = !lines.length;
       $('#af-ok', box).textContent = lines.length > 1 ? t('添加 {{n}} 项费用到 D365 工单', {n: lines.length}) : t('添加到 D365 工单');
-      $('#af-lines', box).innerHTML = lines.length ? `<table class="grid compact"><thead><tr><th>${t('费用')}</th><th style="width:110px">${t('数量')}</th><th>${t('描述（选填）')}</th><th></th></tr></thead><tbody>` +
+      $('#af-lines', box).innerHTML = lines.length ? `<table class="grid compact"><thead><tr><th>${t('费用')}</th><th style="width:100px">${t('数量')}</th><th style="width:120px">${t('单价')}</th><th>${t('描述（选填）')}</th><th></th></tr></thead><tbody>` +
         lines.map((l, i) => `<tr><td><span class="mono small">${esc(l.fee.code)}</span> ${esc(feeName(l.fee))}</td>
           <td><input type="number" min="0" step="0.01" value="${l.qty ?? ''}" data-q="${i}" placeholder="${t('数量')}"></td>
+          <td><input type="number" min="0" step="0.01" value="${l.price ?? ''}" data-p="${i}" placeholder="${t('按价格表')}" title="${t('留空 = 按 D365 价格表')}"></td>
           <td><input value="${esc(l.description)}" data-d="${i}" maxlength="100"></td>
           <td><button class="link" data-rm="${i}">${t('移除')}</button></td></tr>`).join('') + '</tbody></table>'
         : `<div class="empty">${t('点上面的常用费用，或在下拉框里选，再填数量')}</div>`;
     };
     const add = id => {
       const fee = byId[id]; if (!fee) return;
-      lines.push({fee, qty: null, description: ''});
+      lines.push({fee, qty: null, price: null, description: ''});
       render();
       const q = $(`[data-q="${lines.length - 1}"]`, box); q.focus();
     };
@@ -1746,15 +1772,18 @@ function addFeeDialog(oid) {
     });
     $('#af-lines', box).oninput = e => {
       if (e.target.dataset.q != null) lines[+e.target.dataset.q].qty = e.target.value === '' ? null : Number(e.target.value);
+      if (e.target.dataset.p != null) lines[+e.target.dataset.p].price = e.target.value === '' ? null : Number(e.target.value);
       if (e.target.dataset.d != null) lines[+e.target.dataset.d].description = e.target.value;
     };
     $('#af-ok', box).onclick = async () => {
       const bad = lines.find(l => !(l.qty > 0));
       if (bad) { toast(t('{{name}} 的数量要大于 0', {name: bad.fee.code}), true); return; }
-      const list = lines.map(l => `${l.fee.code} ${feeName(l.fee)} × ${l.qty}`).join('\n');
-      if (!await ask(t('把这些费用加到 D365 工单？') + '\n\n' + list + '\n\n' + t('单价和金额由 D365 按价格表算。'), t('添加到 D365 工单'))) return;
+      const badP = lines.find(l => l.price != null && !(l.price >= 0));
+      if (badP) { toast(t('单价不能小于 0'), true); return; }
+      const list = lines.map(l => `${l.fee.code} ${feeName(l.fee)} × ${l.qty}` + (l.price != null ? ` @ ${l.price}` : '')).join('\n');
+      if (!await ask(t('把这些费用加到 D365 工单？') + '\n\n' + list + '\n\n' + t('没填单价的按 D365 价格表算，金额由 D365 算。'), t('添加到 D365 工单'))) return;
       $('#af-ok', box).disabled = true; $('#af-ok', box).textContent = t('正在添加…');
-      const res = await safe(() => api('add_order_fees', oid, lines.map(l => ({fee: l.fee, qty: l.qty, description: l.description}))));
+      const res = await safe(() => api('add_order_fees', oid, lines.map(l => ({fee: l.fee, qty: l.qty, price: l.price, description: l.description}))));
       if (!res) { render(); return; }
       if (res.added.length) loadOrderFees(oid);
       if (!res.failed.length) { close(); toast(t('已添加 {{n}} 项费用到 D365', {n: res.added.length})); return; }

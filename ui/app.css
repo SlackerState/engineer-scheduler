@@ -317,6 +317,7 @@ td.st-blank { color: var(--muted); }
 .card.act .lbl { color: var(--muted); width: 96px; flex: none; }
 .card.act.plan, .card.act.parts, .card.progress { background: var(--surface); }
 .parts-tb input.cq { width: 60px; min-height: 26px; padding: 0 4px; }
+.fees-tb input.fq, .fees-tb input.fp { width: 76px; min-height: 26px; padding: 0 4px; }
 .prog { padding: 8px 0; border-top: 1px solid var(--line); }
 .prog:first-child { border-top: none; padding-top: 0; }
 .prog-text { white-space: pre-wrap; word-break: break-word; line-height: 1.5; margin-top: 2px; }
