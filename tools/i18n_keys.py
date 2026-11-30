@@ -134,6 +134,9 @@ def scan():
     p.feed((ROOT / "ui/index.html").read_text(encoding="utf-8"))
     keys += p.out
     js = (ROOT / "ui/app.js").read_text(encoding="utf-8")
+    # t('…') 的原文（包括写在模板 ${} 里的）
+    for m in re.finditer(r"""\bt\(\s*(['"])((?:\\.|(?!\1).)*?)\1""", js):
+        keys.append(m.group(2).replace("\\'", "'").replace('\\"', '"'))
     for ln, kind, parts, in_t in js_strings(js):
         for text, left_expr, right_expr in parts:
             text = text.replace("\\'", "'").replace('\\"', '"').replace("\\n", "\n")

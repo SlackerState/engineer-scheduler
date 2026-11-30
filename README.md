@@ -99,6 +99,15 @@ Windows 版的窗口用系统自带的 Edge 以「应用模式」打开（没有
 - Mac 版只支持 Apple 芯片；在线更新下载的新版本不会被系统标记为“来自网络”，所以不会再弹出“无法验证开发者”。
 - v1.0.0 还没有在线更新功能，需要手动下载一次 v1.1.0 及以后的版本，之后就能在线更新了。
 
+**小更新（热更新）**：大多数版本只改了软件自己的代码和界面，没动 Python、第三方库和启动入口。这时在线更新只下一个不到 1 MB 的小更新包（更新窗口里标着「小更新」），几秒下完，点「立即重启更新」后软件快速重启一下就是新版本，不用替换整个程序。
+
+- 每次发版，发布页除了两个安装包，还有 `EngineerScheduler-patch.zip`（`backend/*.py`、`ui/`）和 `EngineerScheduler-patch.json`（版本、底座指纹、SHA-256、大小）。下载后先核对大小和 SHA-256，只解压 `backend/`、`ui/` 下的文件，放在数据目录的 `patches/<版本>/`。
+- **底座指纹**：`requirements.txt`、`main.py`、`patchload.py`，以及 `backend` 里 import 的所有外部模块（完整模块名）算出来的值，打包时写进程序的 `build_info.json`。小包的指纹和本机程序不一样（加了依赖、改了启动入口、用了以前没用过的模块）就不能用，在线更新自动改下完整安装包。所以发版时不用自己判断哪种更新，CI 照常打包、两种都发。
+- **启动时**：`main.py` 用 `patchload.py` 选代码：有可用的小包就从它加载 `backend` 和 `ui`，否则用程序自带的。真正的启动逻辑在 `backend/app.py`（也能热更新）；`main.py`、`patchload.py` 改了只能发完整安装包。
+- **兜底**：小包的代码一加载就出错，当场退回上一个能用的版本；新装的小包启动后界面一直没打开，连续 2 次后也退回，这个版本记为坏的、以后不再用，界面会提示一次「新版本 x 启动出错，已退回 y」。日志在数据目录 `patches/patch.log`。装了更新的完整安装包后，旧的小包自动清掉。
+- 第一次支持小更新的版本（v1.27.0）本身要走完整更新；之后底座没变的版本都是小更新。
+- 自测：`python tools/patch_selftest.py <打包后的程序> --e2e`（CI 在 Windows、Mac 上都会跑：加载、坏包退回、检查更新 → 下载校验 → 重启后用上新版本）。本地不打包也能演练前两项：`python tools/patch_selftest.py "python main.py"`。
+
 ### GitHub 自动打包
 
 仓库里的 `.github/workflows/build.yml` 会在每次推送到 `main` 时，在 GitHub 的 Windows 和 Mac 机器上各打一个包，并用网页模式启动一次做冒烟测试：
@@ -123,7 +132,9 @@ Mac 包只支持 Apple 芯片（M 系列），而且没有苹果开发者签名�
 ## 代码结构
 
 ```
-main.py               入口（桌面窗口 / --web 网页模式）
+main.py               入口：选用程序自带的代码还是小更新包（热更新），然后交给 backend/app.py
+patchload.py          热更新：选用哪个小更新包、加载、出错退回（不在小包里，改了要发完整安装包）
+backend/app.py        启动：桌面窗口 / --web 网页模式 / 打包自检 / Windows 完整更新的替换步骤
 backend/db.py         SQLite 表结构、设置
 backend/logic.py      排班/派单规则（对应原 Excel 公式和宏）
 backend/browser.py    Playwright 驱动 Chrome/Edge，保持 D365 登录、调 Web API
@@ -145,7 +156,8 @@ ui/                   界面（HTML/CSS/JS）
 ui/i18n/en.json       英文词典（中文原文 → 英文），界面和后台共用
 ui/vendor/            随软件打包的开源界面库：Tom Select（选项多的下拉框可打字筛选）、Viewer.js（看大图）、
                       i18next（中英文切换）、Tabler Icons（图标，由 tools/build_icons.py 打成 icons.js）
-tools/                开发用脚本：i18n_keys.py 检查漏翻，build_icons.py 生成图标
+tools/                开发用脚本：i18n_keys.py 检查漏翻，build_icons.py 生成图标，
+                      patch_tool.py 底座指纹 / build_info.json / 小更新包，patch_selftest.py 热更新自测
 ```
 
 在设置里可以调整：D365 网址、订单来源、服务网点、回看天数、是否用 D365 状态覆盖本地状态、是否把工单排进排班表、用哪个浏览器、同步时是否在后台运行浏览器。

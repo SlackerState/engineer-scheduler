@@ -50,12 +50,17 @@ jobs:
           printf '# 发版时由 GitHub Actions 按标签改写\n__version__ = "%s"\n' "${GITHUB_REF_NAME#v}" > backend/version.py
           cat backend/version.py
 
+      # 版本号和底座指纹打进程序：在线更新据此判断能不能只下小更新包（见 patchload.py、tools/patch_tool.py）
+      - name: 写入打包信息
+        run: python tools/patch_tool.py info build_info.json
+
       - name: PyInstaller 打包
         shell: bash
         run: >
           python -m PyInstaller --noconfirm --clean --windowed
           --name "$APP_NAME"
           --add-data "ui${{ matrix.sep }}ui"
+          --add-data "build_info.json${{ matrix.sep }}."
           --collect-all playwright --collect-all webview
           main.py
 
@@ -177,6 +182,18 @@ jobs:
           if (-not ($alive -and $served -and $exited)) { exit 1 }
           Write-Host "Edge 交接场景正常"
 
+      # 小更新包：加载、坏包自动退回，以及检查更新 → 下载校验 → 重启后用上新版本（本地假发布页）
+      - name: 热更新测试（Mac）
+        if: runner.os == 'macOS'
+        timeout-minutes: 8
+        run: python tools/patch_selftest.py "dist/$APP_NAME.app/Contents/MacOS/$APP_NAME" --e2e
+
+      - name: 热更新测试（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 8
+        run: python tools/patch_selftest.py "dist\$env:APP_NAME\$env:APP_NAME.exe" --e2e
+
       - name: 压缩（Mac）
         if: runner.os == 'macOS'
         run: ditto -c -k --keepParent "dist/$APP_NAME.app" "${{ matrix.artifact }}.zip"
@@ -253,14 +270,22 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: out
           merge-multiple: true
 
+      # 小更新包（热更新）：只有 backend/*.py 和 ui/，加上写着版本、底座指纹、SHA-256 的 json
+      - name: 打小更新包
+        run: |
+          printf '# 发版时由 GitHub Actions 按标签改写\n__version__ = "%s"\n' "${GITHUB_REF_NAME#v}" > backend/version.py
+          python3 tools/patch_tool.py patch out
+
       - uses: softprops/action-gh-release@v2
         with:
-          files: out/*.zip
+          files: out/*
           generate_release_notes: true
 
       # 上一步偶尔会有安装包没传上（GitHub 报错，但步骤仍显示成功，v1.18.0 的 Mac 包就是这样）：
@@ -271,7 +296,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           missing() {
-            for f in out/*.zip; do
+            for f in out/*; do
               n=$(basename "$f")
               got=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets \
                 -q ".assets[] | select(.name == \"$n\" and .state == \"uploaded\") | .size")
@@ -280,7 +305,7 @@ jobs:
           }
           for i in 1 2 3; do
             m=$(missing)
-            if [ -z "$m" ]; then echo "安装包都已上传：$(ls out/*.zip | xargs -n1 basename | tr '\n' ' ')"; exit 0; fi
+            if [ -z "$m" ]; then echo "安装包都已上传：$(ls out/* | xargs -n1 basename | tr '\n' ' ')"; exit 0; fi
             echo "第 $i 次重传：$m"
             gh release upload "$TAG" $m --clobber -R "$GITHUB_REPOSITORY" || true
             sleep 5

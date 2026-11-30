@@ -4,12 +4,15 @@ from __future__ import annotations
 import functools
 import base64
 import json
+import os
 import threading
 import time
 import webbrowser
 from datetime import date, datetime, timedelta
 
 from .i18n import join, tr
+import patchload
+
 from . import excel_io, i18n, logic, parts, workload
 from .browser import Browser, NeedLogin
 from .d365 import D365, normalize
@@ -52,13 +55,31 @@ class Api:
         self._updater = Updater(self._db.settings)
         self._updater.cleanup_old()
         self._update_result = self._updater.pop_result()  # 上次在线更新的结果，界面提示一次
+        self._patch_checked = False
         self._sync.rebuild_dispatches()  # 排班规则可能随版本变化，启动时按当前规则重排一次
         self._window = None  # 桌面模式下由 main.py 注入，用于文件对话框
         self._ui_proc = None  # Windows 的 Edge 应用窗口进程，由 main.py 注入
         self._quitting = False  # 在线更新时置为 True，main.py 不再等页面心跳
 
     # ---------- 基础 ----------
+    def _patch_ok(self):
+        """界面打开了：正在用的小更新包算正常（见 patchload.py）；上次小更新启动出错、已经退回的，提示一次。"""
+        if self._patch_checked:
+            return
+        self._patch_checked = True
+        try:
+            if os.environ.get("ES_PATCH_VERSION"):
+                patchload.confirm(os.environ["ES_PATCH_VERSION"])
+            st = patchload.read_state()
+            if st.get("fell_back"):
+                self._update_result = {"ok": False, "message": tr('新版本 {{bad}} 启动出错，已退回 {{v}}，请稍后再检查更新', bad=st["fell_back"], v=__version__)}
+                st.pop("fell_back")
+                patchload.write_state(st)
+        except OSError:
+            pass
+
     def bootstrap(self):
+        self._patch_ok()
         noon = int(self._db.settings().get("noon_hour") or 12)
         return {
             "settings": self._public_settings(), "engineers": self._db.engineers(),
@@ -283,6 +304,13 @@ class Api:
 
     def search_parts(self, keyword):
         return self._d365_call(self._d365.search_parts, keyword or "")
+
+    def find_parts(self, nos):
+        """添加配件时批量加：按完整物料号查 D365 物料，返回 {found: [{id, no, name}]（按输入顺序）, missing: [没找到的物料号]}。"""
+        nos = [str(n).strip() for n in (nos or []) if str(n).strip()][:100]
+        m = self._d365_call(self._d365.find_parts, nos)
+        return {"found": [m[n.upper()] for n in nos if n.upper() in m],
+                "missing": [n for n in nos if n.upper() not in m]}
 
     def part_names(self, nos):
         """批量查库存/图片时补上配件名称；D365 没登录或出错时返回空，不影响查库存和图片。"""

@@ -30,3 +30,21 @@ class ServiceOrderWord(unittest.TestCase):
         self.assertIn("ms_GenerateFileTemplateData", WORD_JS)
         self.assertIn("ServiceOrderTemplate", WORD_JS)
         self.assertIn("/WebResources/mcs_/CommonCore/Scripts/", WORD_JS)
+
+
+class FindParts(unittest.TestCase):
+    def test_batch_lookup_keeps_input_order_and_lists_missing(self):
+        # 添加配件时批量加：按完整物料号一次查 D365，查到的按输入顺序返回，没查到的单独列出
+        from backend.api import Api
+        rows = [{"mcs_partid": "id-b", "mcs_name": "B222100000640", "mcs_partname": "Filter"},
+                {"mcs_partid": "id-a", "mcs_name": "A820101", "mcs_partname": "Seal"},
+                {"mcs_partid": "id-x", "mcs_name": "X1", "mcs_partname": "Old", "mcs_deleteflag": True}]
+        browser = mock.Mock()
+        browser.fetch_json.return_value = {"value": rows}
+        api = Api.__new__(Api)
+        api._d365 = D365(browser, lambda: {"d365_url": "https://x.crm4.dynamics.com"})
+        r = api.find_parts(["a820101", "NOPE1", "B222100000640", "X1"])
+        self.assertEqual([p["no"] for p in r["found"]], ["A820101", "B222100000640"])
+        self.assertEqual(r["found"][0], {"id": "id-a", "no": "A820101", "name": "Seal"})
+        self.assertEqual(r["missing"], ["NOPE1", "X1"], "D365 里已删除的物料也算没找到")
+        self.assertEqual(browser.fetch_json.call_count, 1, "25 个以内一次查完")

@@ -842,5 +842,17 @@
   "异常完工": "Abnormal Completion",
   "远程完工": "Remote Completion",
   "开始维修": "Repair started",
-  "Udesk 中间件处理失败": "The Udesk middleware could not process the request"
+  "Udesk 中间件处理失败": "The Udesk middleware could not process the request",
+  "批量加：输入多个完整物料号（空格或逗号隔开），数量写成「物料号*2」，按搜索后直接加进清单；也可以从 Excel 复制「物料号、数量」两列粘贴进来。": "To add several at once: enter full part numbers separated by spaces or commas, with quantity as PARTNO*2, then Search to put them straight on the list. You can also paste two columns (part no., quantity) copied from Excel.",
+  "物料号或名称；多个物料号可批量加，如 A820101*2 B222100000640": "Part no. or name; several part numbers at once, e.g. A820101*2 B222100000640",
+  "已加入清单 {{n}} 个配件": "{{n}} parts added to the list.",
+  "核对数量后点下面的「添加到 D365 工单」。": "Check the quantities, then click Add to D365 order below.",
+  "D365 物料主数据里没有这些物料号：{{x}}": "These part numbers are not in the D365 part master: {{x}}",
+  "新版本 {{bad}} 启动出错，已退回 {{v}}，请稍后再检查更新": "New version {{bad}} failed to start, so the app went back to {{v}}. Please check for updates again later.",
+  "小更新包校验不对（大小或 SHA-256 不符），没有安装": "The update package failed verification (size or SHA-256 mismatch) and was not installed",
+  "小更新包里有不该有的文件：{{name}}": "The update package contains an unexpected file: {{name}}",
+  "小更新包和本机程序对不上，请改用完整安装包更新": "The update package doesn't match this installation; please use the full installer",
+  "已更新到 {{v}}": "Updated to {{v}}",
+  "小更新": "Quick update",
+  "只下载改动的代码和界面，几秒钟下完，程序快速重启一下就是新版本。": "Only the changed code and screens are downloaded, which takes a few seconds; the app restarts quickly on the new version."
 }

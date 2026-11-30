@@ -1,5 +1,10 @@
 """在线更新：从 GitHub Releases 检查新版本、下载、替换程序并重启。
 
+两种更新：
+- 小更新包（热更新，见 patchload.py）：只有代码和界面，不到 1 MB。发布页的 EngineerScheduler-patch.json 写着它的
+  版本、底座指纹和 SHA-256；指纹和本机程序一致时只下这个，校验后解压到数据目录，程序快速重启一下就是新版本。
+- 完整安装包：指纹不一致（依赖、启动入口有变化）、开发模式以外都能用，下载整个程序替换后重启（下面）。
+
 Windows：程序是一个文件夹（工程师排班管理\\工程师排班管理.exe）。新版本下载到本机应用数据目录后，
 直接运行新版本的 exe（--apply-update 模式）等本程序退出、把文件复制到安装目录并重新打开，不依赖 PowerShell。
 Mac：程序是 工程师排班管理.app，用 shell 脚本等本程序退出后替换整个 .app。
@@ -18,6 +23,10 @@ import threading
 import zipfile
 from pathlib import Path
 
+import hashlib
+
+import patchload
+
 from .i18n import tr
 from . import net
 from .db import app_dir
@@ -25,6 +34,9 @@ from .version import __version__
 
 REPO = "SlackerState/engineer-scheduler"
 APP_NAME = "工程师排班管理"
+PATCH_ZIP = "EngineerScheduler-patch.zip"
+PATCH_JSON = "EngineerScheduler-patch.json"
+PATCH_ALLOWED = ("backend/", "ui/")  # 小更新包里只允许这些位置的文件
 
 
 def _ver(s: str) -> tuple:
@@ -57,7 +69,8 @@ class Updater:
     def __init__(self, get_settings):
         self.get_settings = get_settings
         self.state = {"current": __version__, "latest": "", "available": False, "notes": "", "url": "",
-                      "size": 0, "phase": "idle", "progress": 0, "message": "", "can_apply": False}
+                      "size": 0, "phase": "idle", "progress": 0, "message": "", "can_apply": False,
+                      "mode": "full", "sha256": ""}
         self._new_path: Path | None = None
         self._lock = threading.Lock()
 
@@ -69,12 +82,17 @@ class Updater:
         rel = net.check("GitHub", r).json()
         latest = rel.get("tag_name") or ""
         want = asset_name()
-        asset = next((a for a in rel.get("assets", []) if a.get("name") == want), None)
+        assets = {a.get("name"): a for a in rel.get("assets", [])}
+        asset = assets.get(want)
         self.state.update(
             latest=latest.lstrip("vV"), notes=rel.get("body") or "", url=(asset or {}).get("browser_download_url", ""),
             size=(asset or {}).get("size", 0), available=bool(asset) and _ver(latest) > _ver(__version__),
-            can_apply=install_path() is not None,
+            can_apply=install_path() is not None, mode="full", sha256="",
         )
+        patch = self._patch_offer(assets, latest.lstrip("vV"))
+        if patch:
+            self.state.update(mode="patch", url=patch["url"], size=patch["size"], sha256=patch["sha256"],
+                              available=_ver(latest) > _ver(__version__))
         if not want:
             self.state["message"] = tr('这台电脑的系统暂不支持在线更新（Mac 只支持 Apple 芯片）')
         elif not self.state["available"]:
@@ -82,6 +100,20 @@ class Updater:
         else:
             self.state["message"] = tr('发现新版本 {{state}}', state=self.state['latest'])
         return dict(self.state)
+
+    def _patch_offer(self, assets: dict, latest: str) -> dict | None:
+        """发布页有小更新包、能用在本机程序上（底座指纹一致、不是开发模式、这个版本没退回过）就返回它的信息。"""
+        base = os.environ.get("ES_BASE", "")
+        man, z = assets.get(PATCH_JSON), assets.get(PATCH_ZIP)
+        if not (base and man and z and install_path() is not None):
+            return None
+        try:
+            m = net.check("GitHub", net.request("GitHub", "GET", man["browser_download_url"], timeout=15)).json()
+        except Exception:  # noqa: BLE001 - 读不到就走完整安装包
+            return None
+        if m.get("base") != base or str(m.get("version")) != latest or latest in patchload.read_state().get("bad", []):
+            return None
+        return {"url": z["browser_download_url"], "size": int(m.get("size") or z.get("size") or 0), "sha256": m.get("sha256") or ""}
 
     # ---------- 下载 ----------
     def start_download(self) -> bool:
@@ -92,6 +124,8 @@ class Updater:
         return True
 
     def _download(self):
+        if self.state["mode"] == "patch":
+            return self._download_patch()
         try:
             if sys.platform == "win32":
                 work = stage_dir()
@@ -127,14 +161,81 @@ class Updater:
         finally:
             self._lock.release()
 
+    def _download_patch(self):
+        """下载小更新包：核对大小和 SHA-256，解压到 数据目录/patches/<版本>/（只要 backend/、ui/ 和 patch.json）。"""
+        work = None
+        try:
+            ver = self.state["latest"]
+            root = patchload.patches_dir()
+            root.mkdir(parents=True, exist_ok=True)
+            work = Path(tempfile.mkdtemp(prefix="es-patch-"))
+            zpath = work / "patch.zip"
+            h = hashlib.sha256()
+            with net.stream("GitHub", self.state["url"], timeout=60) as r, open(zpath, "wb") as f:
+                total, done = int(self.state["size"] or 0), 0
+                for chunk in r.iter_bytes(64 * 1024):
+                    f.write(chunk)
+                    h.update(chunk)
+                    done += len(chunk)
+                    if total:
+                        self.state["progress"] = min(99, int(done * 100 / total))
+            if (self.state["size"] and done != self.state["size"]) or (self.state["sha256"] and h.hexdigest() != self.state["sha256"]):
+                raise RuntimeError(tr('小更新包校验不对（大小或 SHA-256 不符），没有安装'))
+            tmp = root / f"{ver}.tmp"
+            shutil.rmtree(tmp, ignore_errors=True)
+            with zipfile.ZipFile(zpath) as z:
+                for name in z.namelist():
+                    if name.endswith("/"):
+                        continue
+                    if name != "patch.json" and (not name.startswith(PATCH_ALLOWED) or ".." in Path(name).parts):
+                        raise RuntimeError(tr('小更新包里有不该有的文件：{{name}}', name=name))
+                    dst = tmp / name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(z.read(name))
+            meta = json.loads((tmp / "patch.json").read_text("utf-8"))
+            if meta.get("base") != os.environ.get("ES_BASE") or str(meta.get("version")) != ver:
+                raise RuntimeError(tr('小更新包和本机程序对不上，请改用完整安装包更新'))
+            final = root / ver
+            shutil.rmtree(final, ignore_errors=True)
+            os.replace(tmp, final)
+            self.state.update(phase="ready", progress=100,
+                              message=tr('新版本已下载，点「立即重启更新」完成更新'))
+        except Exception as e:  # noqa: BLE001 - 显示给用户
+            self.state.update(phase="error", message=tr('下载失败：{{e}}', e=e))
+        finally:
+            if work:
+                shutil.rmtree(work, ignore_errors=True)
+            self._lock.release()
+
+    def _apply_patch(self) -> None:
+        """小更新包设为下次启动使用，再重开本程序：新进程等本程序退出后启动（main.py 的 --wait-pid）。"""
+        ver, pid = self.state["latest"], os.getpid()
+        patchload.install(ver)
+        _log(f"小更新：下次启动使用 {ver}（旧进程 {pid}）")
+        try:
+            (app_dir() / "update-result.json").write_text(json.dumps(
+                {"ok": True, "message": tr('已更新到 {{v}}', v=ver), "version": ver, "patch": True}, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+        if sys.platform == "win32":
+            exe = Path(sys.executable).resolve()
+            subprocess.Popen([str(exe), "--wait-pid", str(pid)], cwd=str(exe.parent),
+                             creationflags=0x00000008 | 0x00000200, close_fds=True)
+        else:
+            subprocess.Popen(["open", "-n", "-a", str(install_path()), "--args", "--wait-pid", str(pid)],
+                             start_new_session=True, close_fds=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.state.update(phase="restarting", message=tr('正在重启以完成更新…'))
+
     # ---------- 替换并重启 ----------
     def apply(self) -> None:
         """启动替换脚本；调用方随后必须退出本程序，脚本会等本程序退出后替换并重新打开。"""
         dst = install_path()
         if dst is None:
             raise RuntimeError(tr('开发模式下不能在线更新，请用 git pull 更新代码'))
-        if self.state["phase"] != "ready" or not self._new_path:
+        if self.state["phase"] != "ready" or (self.state["mode"] != "patch" and not self._new_path):
             raise RuntimeError(tr('新版本还没有下载完成'))
+        if self.state["mode"] == "patch":
+            return self._apply_patch()
         pid = os.getpid()
         work = self._new_path.parent.parent
         if sys.platform == "win32":
@@ -162,7 +263,11 @@ class Updater:
         self.state.update(phase="restarting", message=tr('正在重启以完成更新…'))
 
     def cleanup_old(self):
-        """清理上次更新留下的东西：Mac 的 .old 备份，Windows 的下载暂存目录。"""
+        """清理上次更新留下的东西：Mac 的 .old 备份，Windows 的下载暂存目录，用不上的小更新包。"""
+        try:
+            cleanup_patches(os.environ.get("ES_BUNDLE_VERSION", ""))
+        except OSError:
+            pass
         dst = install_path()
         if dst and sys.platform == "darwin":
             old = Path(str(dst) + ".old")
@@ -183,6 +288,21 @@ class Updater:
             return None
         finally:
             f.unlink(missing_ok=True)
+
+
+def cleanup_patches(bundle_version: str, root: Path | None = None) -> None:
+    """删掉用不上的小更新包：不是当前 / 上一个的，以及不比程序自带版本新的（装了更新的完整安装包之后）。"""
+    root = root or patchload.patches_dir()
+    if not root.exists() or not bundle_version:
+        return
+    st = patchload.read_state(root)
+    keep = {v for v in (st.get("current"), st.get("previous")) if v and _ver(v) > _ver(bundle_version)}
+    if st.get("current") and st["current"] not in keep:  # 完整安装包已经比小包新了：不再用小包
+        st.update(current=None, previous=None, pending=False, tries=0)
+        patchload.write_state(st, root)
+    for d in root.iterdir():
+        if d.is_dir() and d.name not in keep:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 # ---------- Windows：新版本 exe 以 --apply-update 模式运行，完成替换 ----------

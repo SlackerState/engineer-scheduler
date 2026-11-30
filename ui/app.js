@@ -1175,10 +1175,37 @@ function viewPhotos(photos, index, no) {
 // 工单详情里的配件部分
 // 添加配件：在 D365 物料主数据里搜物料号 / 名称，点「加入」放进待添加清单（可以换关键字多次搜），
 // 填好数量后一次性新增到工单的服务配件里
+// 批量的物料号清单：空格、逗号、换行隔开，数量写成「物料号*2」（也可以从 Excel 复制「物料号、数量」两列粘贴）。
+// 好几个、每个都带数字的才当作清单（英文名称里一般没有数字，如 Fuel Filter）；不是清单返回 null。同一物料号数量相加
+function parsePartList(text) {
+  const items = String(text || '').split(/[\s,，;；、]+/).filter(Boolean).map(tok => {
+    const m = tok.match(/^(.+?)[*×](\d+(?:\.\d+)?)$/);
+    return m ? {no: m[1].toUpperCase(), qty: Number(m[2])} : {no: tok.toUpperCase(), qty: 1};
+  });
+  if (!items.length || !items.every(x => /\d/.test(x.no))) return null;
+  if (items.length === 1 && !/[*×]/.test(text)) return null;  // 一个物料号、没写数量：按普通搜索（开头匹配）
+  const merged = new Map();
+  items.forEach(x => merged.set(x.no, (merged.get(x.no) || 0) + x.qty));
+  return [...merged].map(([no, qty]) => ({no, qty}));
+}
+
+// 从 Excel 粘贴「物料号 ⇥ 数量」两列：换成「物料号*数量」，免得换行在单行输入框里被吞掉、数量被当成物料号
+function pasteAsPartList(e) {
+  const text = (e.clipboardData || window.clipboardData).getData('text');
+  if (!/[\n\t]/.test(text)) return;
+  e.preventDefault();
+  const list = text.split(/\r?\n/).map(line => line.split('\t').map(x => x.trim()).filter(Boolean))
+    .filter(c => c.length).map(([no, q]) => q && /^\d+(\.\d+)?$/.test(q) ? `${no}*${q}` : no);
+  const el = e.target, v = el.value;
+  el.value = (v.slice(0, el.selectionStart) + ' ' + list.join(' ') + ' ' + v.slice(el.selectionEnd)).trim();
+}
+
 function addPartDialog(oid) {
   modal(`<h2>添加配件</h2>
     <p class="muted small" style="margin:0">从 D365 物料主数据里查找。物料号按开头匹配（如 A8201），名称按包含匹配（英文，如 Filter）。可以换关键字多次搜索，把要的配件都加入下面的清单，再一起添加。添加后配件是「待申请」，再点「申请借料」生成借料单。</p>
-    <div class="row"><input id="ap-kw" placeholder="物料号或名称，至少 2 个字符" style="flex:1"><button id="ap-go">搜索</button></div>
+    <p class="muted small" style="margin:0">${t('批量加：输入多个完整物料号（空格或逗号隔开），数量写成「物料号*2」，按搜索后直接加进清单；也可以从 Excel 复制「物料号、数量」两列粘贴进来。')}</p>
+    <div class="row"><input id="ap-kw" placeholder="${t('物料号或名称；多个物料号可批量加，如 A820101*2 B222100000640')}" style="flex:1"><button id="ap-go">搜索</button></div>
+    <div id="ap-msg"></div>
     <div id="ap-list" class="table-wrap" style="max-height:34vh;min-height:80px"><div class="empty">输入物料号或名称后搜索</div></div>
     <div class="sec small">待添加 <span class="muted" id="ap-n">· 还没选</span></div>
     <div id="ap-cart"></div>
@@ -1213,10 +1240,29 @@ function addPartDialog(oid) {
     const load = async () => {
       const kw = $('#ap-kw', box).value.trim();
       if (kw.length < 2) { toast(t('至少输入 2 个字符'), true); return; }
-      $('#ap-list', box).innerHTML = '<div class="empty">正在查 D365…</div>';
+      $('#ap-msg', box).innerHTML = '';
+      $('#ap-list', box).innerHTML = `<div class="empty">${t('正在查 D365…')}</div>`;
+      const list = parsePartList(kw);
+      if (list) return loadBatch(list);
       rows = await safe(() => api('search_parts', kw)) || [];
       renderRows();
     };
+    // 批量加：按完整物料号查，查到的直接加进清单（已在清单里的数量相加），没查到的列出来
+    const loadBatch = async list => {
+      const r = await safe(() => api('find_parts', list.map(x => x.no)));
+      if (!r) { renderRows(); return; }
+      const qtyOf = no => list.find(x => x.no === no.toUpperCase()).qty;
+      r.found.forEach(p => {
+        const i = inCart(p.id);
+        if (i >= 0) cart[i].qty += qtyOf(p.no); else cart.push({part: p, qty: qtyOf(p.no)});
+      });
+      rows = r.found;
+      renderRows(); renderCart();
+      $('#ap-msg', box).innerHTML = (r.found.length ? `<div class="check"><span class="ok">${esc(t('已加入清单 {{n}} 个配件', {n: r.found.length}))}</span> ${t('核对数量后点下面的「添加到 D365 工单」。')}</div>` : '') +
+        (r.missing.length ? `<div class="check bad" style="margin-top:6px">${esc(t('D365 物料主数据里没有这些物料号：{{x}}', {x: r.missing.join(LANG === 'en' ? ', ' : '、')}))}</div>` : '');
+      if (r.found.length) $('#ap-kw', box).value = '';
+    };
+    $('#ap-kw', box).addEventListener('paste', pasteAsPartList);
     $('#ap-go', box).onclick = load;
     $('#ap-kw', box).onkeydown = e => { if (e.key === 'Enter') load(); };
     $('#ap-list', box).onclick = e => {
@@ -1879,7 +1925,8 @@ function updateDialog() {
     const render = st => {
       const pct = st.progress || 0;
       $('#ud-body', box).innerHTML = `<div>${t('当前版本')} <b>${esc(st.current)}</b> → ${t('新版本')} <b>${esc(st.latest)}</b>
-          ${st.size ? `<span class="muted small">(${(st.size / 1048576).toFixed(0)} MB)</span>` : ''}</div>
+          ${st.size ? `<span class="muted small">(${st.size < 1048576 ? Math.max(1, Math.round(st.size / 1024)) + ' KB' : (st.size / 1048576).toFixed(0) + ' MB'})</span>` : ''}</div>
+        ${st.mode === 'patch' && st.available ? `<div class="check"><span class="ok">${t('小更新')}</span> ${t('只下载改动的代码和界面，几秒钟下完，程序快速重启一下就是新版本。')}</div>` : ''}
         ${st.notes ? `<div class="sec">${t('更新内容')}</div><pre class="log notes" data-raw>${esc(st.notes)}</pre>` : ''}
         ${['downloading', 'extracting', 'ready'].includes(st.phase)
           ? `<div class="bar-outer"><div class="bar-inner" style="width:${pct}%"></div></div>` : ''}
