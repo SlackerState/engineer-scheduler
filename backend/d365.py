@@ -16,6 +16,7 @@ from .browser import Browser, NeedLogin
 
 FV = "@OData.Community.Display.V1.FormattedValue"
 ENTITY_SET = "mcs_serviceorders"
+SIS_SOURCE_FILTER = "mcs_source eq 'sis'"
 
 SELECT = [
     "mcs_serviceorderid", "mcs_ordernumber", "mcs_referencenumber", "mcs_ordersource",
@@ -261,6 +262,190 @@ class D365:
                 continue
             added.append({**part, "qty": it["qty"], "line": r.get("mcs_name") or ""})
         return {"added": added, "failed": failed}
+
+    # ---------- 服务项目 → 其他费用（mcs_serviceotherfee：工时费、路途时间费、里程费、运输费等） ----------
+    # 同 D365 工单「服务项目」标签页的「其他费用」子表：选费用类型、填数量，行号、单价、金额由 D365 插件
+    # （ServiceOtherFeePreCreateOrUpdatePlugin）按价格表算。能加的状态同子表「新建」按钮（hidebuttonforservice.js 的
+    # NewButtonEnableRule）：已派工之后、现场完工及以前
+    def other_fees(self, rid: str) -> list[dict]:
+        rows = self.get_all("mcs_serviceotherfees?$select=mcs_name,mcs_othername,mcs_othername_1033,mcs_othername_2052,"
+                            "mcs_quantity,mcs_price,mcs_amount,mcs_ischarge,mcs_description,_mcs_otherfee_value"
+                            f"&$filter={quote(f'_mcs_serviceorder_value eq {rid} and statecode eq 0')}&$orderby=mcs_name")
+        # 英国的记录 mcs_name 就是费用的英文名（如 Mileage fee），其他费用名称（中 / 英）多半是空的
+        return [{"id": r["mcs_serviceotherfeeid"], "type": str(_fv(r, "_mcs_otherfee_value") or ""),
+                 "name_en": r.get("mcs_othername_1033") or r.get("mcs_othername") or r.get("mcs_name") or "",
+                 "name_zh": r.get("mcs_othername_2052") or r.get("mcs_othername") or r.get("mcs_name") or "",
+                 "qty": r.get("mcs_quantity") or 0, "price": r.get("mcs_price") or 0, "price_text": str(_fv(r, "mcs_price") or ""),
+                 "amount": r.get("mcs_amount") or 0, "amount_text": str(_fv(r, "mcs_amount") or ""),
+                 "is_charge": bool(r.get("mcs_ischarge")), "description": r.get("mcs_description") or ""} for r in rows]
+
+    def fee_types(self, rid: str) -> list[dict]:
+        """这张工单能选的费用类型：同 D365 表单的筛选（serviceotherfee.js 的 FilterOtherFeeLookup）——不限国家的，
+        或本国且价格表不限产品组 / 是本工单产品组的。按同币种工单上最近用得多少排序，常用的标 common。"""
+        o = self.browser.fetch_json(self.base, self._api(
+            f"{ENTITY_SET}({rid})?$select=_mcs_country_value,_mcs_productgroupid_value,_transactioncurrencyid_value"))
+        country, pg = o.get("_mcs_country_value"), o.get("_mcs_productgroupid_value")
+        pg_cond = f"<condition entityname='price' attribute='mcs_productgroup' operator='eq' value='{pg}'/>" if pg else ""
+        own = (f"<filter type='and'><condition attribute='mcs_countryid' operator='eq' value='{country}'/>"
+               f"<filter type='or'><condition entityname='price' attribute='mcs_productgroup' operator='null'/>{pg_cond}</filter></filter>"
+               if country else "")
+        fx = ("<fetch distinct='true'><entity name='mcs_otherfee'><attribute name='mcs_otherfeeid'/><attribute name='mcs_name'/>"
+              "<attribute name='mcs_feename'/><attribute name='mcs_feename_1033'/>"
+              "<link-entity name='mcs_otherfeeprice' from='mcs_otherfeeid' to='mcs_otherfeeid' link-type='outer' alias='price'>"
+              "<filter><condition attribute='statecode' operator='eq' value='0'/></filter></link-entity>"
+              "<filter type='and'><condition attribute='statecode' operator='eq' value='0'/>"
+              f"<filter type='or'><condition attribute='mcs_countryid' operator='null'/>{own}</filter></filter></entity></fetch>")
+        rows = self.get_all(f"mcs_otherfees?fetchXml={quote(fx)}")
+        used: dict[str, int] = {}
+        cur = o.get("_transactioncurrencyid_value")
+        if cur:
+            for r in self.browser.fetch_json(self.base, self._api(
+                    "mcs_serviceotherfees?$select=_mcs_otherfee_value"
+                    f"&$filter={quote(f'_transactioncurrencyid_value eq {cur}')}&$orderby=createdon desc&$top=500")).get("value", []):
+                k = r.get("_mcs_otherfee_value")
+                if k:
+                    used[k] = used.get(k, 0) + 1
+        common = {k for k, _ in sorted(used.items(), key=lambda kv: -kv[1])[:8]}
+        out = [{"id": r["mcs_otherfeeid"], "code": r.get("mcs_name") or "", "name_en": r.get("mcs_feename_1033") or r.get("mcs_feename") or "",
+                "name_zh": r.get("mcs_feename") or r.get("mcs_feename_1033") or "", "common": r["mcs_otherfeeid"] in common,
+                "uses": used.get(r["mcs_otherfeeid"], 0)} for r in rows]
+        out.sort(key=lambda f: (not f["common"], -f["uses"], f["code"]))
+        return out
+
+    def add_other_fees(self, rid: str, items: list[dict]) -> dict:
+        """新增其他费用：items = [{fee: {id, code, name}, qty, description}]。逐条新增，某条失败不影响其它条。"""
+        if not items:
+            raise RuntimeError(tr('还没选费用'))
+        for it in items:
+            if not it.get("qty") or it["qty"] <= 0:
+                raise RuntimeError(tr('{{name}} 的数量要大于 0', name=it["fee"].get("code") or ""))
+        o = self._order_live(rid)
+        st = o.get("mcs_orderstatus") or 0
+        if not 20 < st <= 100:
+            raise RuntimeError(tr('工单 {{no}} 当前状态为「{{s}}」，D365 只允许在派工之后、现场完工及以前加其他费用',
+                                  no=o.get("mcs_ordernumber"), s=o.get("mcs_orderstatus" + FV)))
+        added, failed = [], []
+        for it in items:
+            fee = it["fee"]
+            body = {"mcs_serviceorder@odata.bind": f"/{ENTITY_SET}({rid})", "mcs_otherfee@odata.bind": f"/mcs_otherfees({fee['id']})",
+                    "mcs_quantity": it["qty"], "mcs_name": (fee.get("name_en") or fee.get("code") or "")[:100]}
+            if (it.get("description") or "").strip():
+                body["mcs_description"] = it["description"].strip()[:100]
+            try:
+                r = self.browser.fetch_json(self.base, self._api("mcs_serviceotherfees?$select=mcs_name,mcs_amount"),
+                                            method="POST", body=body, headers={"Prefer": "return=representation"})
+            except NeedLogin:
+                raise
+            except Exception as e:  # noqa: BLE001 - 记下来，接着加其它的
+                failed.append({**fee, "qty": it["qty"], "error": str(e)})
+                continue
+            added.append({**fee, "qty": it["qty"], "amount": str(_fv(r, "mcs_amount") or "")})
+        return {"added": added, "failed": failed}
+
+    # ---------- 故障诊断 → 故障代码（mcs_serviceorderfaultcode），故障部位从 SIS 整机结构里选 ----------
+    # 同工程师 App 的做法（D365 里来源为 sis 的记录）：故障部位 1–4 写 SIS 结构树上一条路径的编号和英文名，
+    # 再加故障模式、故障归属、处理方式、补充描述；建好后同 D365 表单（ServiceOrderFaultCodeForm.js 的 onhandlingmethod）
+    # 调 Service_ServiceOrderFaultCodeApi 按处理方式匹配维修代码。能加的条件同子表新建按钮：「是否存在故障」不是否，
+    # 已派工之后、现场完工及以前
+    FAULT_LEVELS = 4
+
+    def fault_codes(self, rid: str) -> list[dict]:
+        rows = self.get_all("mcs_serviceorderfaultcodes?$select=mcs_name,mcs_source,mcs_handlingmethod,mcs_faultattribution,"
+                            "_mcs_faultphenomenon_value,_mcs_repaircodeid_value,mcs_description,createdon,"
+                            + ",".join(f"mcs_locationcode{i},mcs_locationname{i}" + (f",mcs_locationname{i}_1033" if i < 5 else "")
+                                       for i in range(1, 6))  # 第 5 级没有英文名字段
+                            + f"&$filter={quote(f'_mcs_serviceorder_value eq {rid} and statecode eq 0')}&$orderby=createdon")
+        out = []
+        for r in rows:
+            path = [{"code": r.get(f"mcs_locationcode{i}") or "", "name": r.get(f"mcs_locationname{i}_1033") or r.get(f"mcs_locationname{i}") or ""}
+                    for i in range(1, 6) if r.get(f"mcs_locationcode{i}") or r.get(f"mcs_locationname{i}")]
+            out.append({"id": r["mcs_serviceorderfaultcodeid"], "no": r.get("mcs_name") or "", "source": r.get("mcs_source") or "",
+                        "path": path, "mode": str(_fv(r, "_mcs_faultphenomenon_value") or ""),
+                        "attribution": str(_fv(r, "mcs_faultattribution") or ""), "handling": str(_fv(r, "mcs_handlingmethod") or ""),
+                        "repair_code": str(_fv(r, "_mcs_repaircodeid_value") or ""), "description": r.get("mcs_description") or "",
+                        "created": to_local(r.get("createdon"))})
+        return out
+
+    def _picklist(self, entity: str, attr: str) -> list[dict]:
+        r = self.browser.fetch_json(self.base, self._api(
+            f"EntityDefinitions(LogicalName='{entity}')/Attributes(LogicalName='{attr}')"
+            "/Microsoft.Dynamics.CRM.PicklistAttributeMetadata?$select=LogicalName&$expand=OptionSet($select=Options)"))
+        out = []
+        for o in (r.get("OptionSet") or {}).get("Options") or []:
+            labels = {l["LanguageCode"]: l["Label"] for l in (o.get("Label") or {}).get("LocalizedLabels") or []}
+            out.append({"value": o["Value"], "zh": labels.get(2052) or labels.get(1033) or "", "en": labels.get(1033) or labels.get(2052) or ""})
+        return out
+
+    def fault_options(self, rid: str) -> dict:
+        """新增故障代码要用的：故障模式（本产品组的和不限产品组的，SIS 来源的记录里常用的排前面）、故障归属、处理方式，
+        以及这单现在能不能加（blocker）和机器序列号（查 SIS 用）。"""
+        o = self.browser.fetch_json(self.base, self._api(
+            f"{ENTITY_SET}({rid})?$select=mcs_ordernumber,mcs_orderstatus,mcs_existfault,_mcs_productgroupid_value,_mcs_equipment_value"))
+        st, pg = o.get("mcs_orderstatus") or 0, o.get("_mcs_productgroupid_value")
+        blocker = ""
+        if o.get("mcs_existfault") is False:
+            blocker = tr('工单「是否存在故障」为否，D365 不允许加故障代码')
+        elif not 20 < st <= 100:
+            blocker = tr('工单 {{no}} 当前状态为「{{s}}」，D365 只允许在派工之后、现场完工及以前加故障代码',
+                         no=o.get("mcs_ordernumber"), s=o.get("mcs_orderstatus" + FV))
+        flt = "statecode eq 0" + (f" and (_mcs_productgroupid_value eq {pg} or _mcs_productgroupid_value eq null)" if pg else "")
+        modes = self.get_all(f"mcs_faultphenomenons?$select=mcs_name,mcs_name_en&$filter={quote(flt)}")
+        used: dict[str, int] = {}
+        for r in self.browser.fetch_json(self.base, self._api(
+                "mcs_serviceorderfaultcodes?$select=_mcs_faultphenomenon_value"
+                f"&$filter={quote(SIS_SOURCE_FILTER)}&$orderby=createdon desc&$top=300")).get("value", []):
+            k = r.get("_mcs_faultphenomenon_value")
+            if k:
+                used[k] = used.get(k, 0) + 1
+        common = {k for k, _ in sorted(used.items(), key=lambda kv: -kv[1])[:8]}
+        out_modes = [{"id": m["mcs_faultphenomenonid"], "code": m.get("mcs_name") or "", "name": (m.get("mcs_name_en") or "").strip(),
+                      "common": m["mcs_faultphenomenonid"] in common, "uses": used.get(m["mcs_faultphenomenonid"], 0)} for m in modes]
+        out_modes.sort(key=lambda m: (not m["common"], -m["uses"], m["code"]))
+        return {"blocker": blocker, "equipment": str(_fv(o, "_mcs_equipment_value") or ""), "product_group": pg or "",
+                "modes": out_modes, "attributions": self._picklist("mcs_serviceorderfaultcode", "mcs_faultattribution"),
+                "handlings": self._picklist("mcs_serviceorderfaultcode", "mcs_handlingmethod")}
+
+    # 处理方式 → 维修代码匹配用的工时字段（同 D365 表单 onhandlingmethod 里的 joinName）
+    JOIN_NAMES = {1: "mcs_repaircleanworkcode", 2: "mcs_cleanworkcode", 3: "mcs_disassemblyworkcode",
+                  4: "mcs_repairworkcode", 5: "mcs_adjustworkcode"}
+
+    def add_fault_code(self, rid: str, f: dict) -> dict:
+        """新增一条故障代码：f = {path: [{code, name_en, name_zh}]（SIS 整机结构从上到下，最多 4 级）, mode, attribution,
+        handling, description}。建好后调 Service_ServiceOrderFaultCodeApi 匹配维修代码（匹配失败不影响故障代码本身）。"""
+        path = [n for n in (f.get("path") or []) if n.get("code")][:self.FAULT_LEVELS]
+        if len(path) < 2:
+            raise RuntimeError(tr('请在 SIS 整机结构里至少选到第 2 级（系统）'))
+        for key, label in (("mode", "故障模式"), ("attribution", "故障归属"), ("handling", "处理方式")):
+            if not f.get(key):
+                raise RuntimeError(tr('请选择{{x}}', x=tr(label)))
+        opts = self.fault_options(rid)
+        if opts["blocker"]:
+            raise RuntimeError(opts["blocker"])
+        body = {"mcs_serviceorder@odata.bind": f"/{ENTITY_SET}({rid})", "mcs_source": "sis", "mcs_whetherfromsis": True,
+                "mcs_faultphenomenon@odata.bind": f"/mcs_faultphenomenons({f['mode']})",
+                "mcs_faultattribution": int(f["attribution"]), "mcs_handlingmethod": int(f["handling"])}
+        for i, n in enumerate(path, 1):
+            name = n.get("name_en") or n.get("name_zh") or ""
+            body[f"mcs_locationcode{i}"] = n["code"]
+            body[f"mcs_locationname{i}"] = name[:100]
+            body[f"mcs_locationname{i}_1033"] = (n.get("name_en") or name)[:100]
+        if (f.get("description") or "").strip():
+            body["mcs_description"] = f["description"].strip()[:2000]
+        r = self.browser.fetch_json(self.base, self._api("mcs_serviceorderfaultcodes?$select=mcs_serviceorderfaultcodeid,mcs_name"),
+                                    method="POST", body=body, headers={"Prefer": "return=representation"})
+        fid = r["mcs_serviceorderfaultcodeid"]
+        # 维修代码：同 D365 表单，按最深一级部位（和它的上一级）、产品组、处理方式匹配
+        data = {"enId": fid, "eId": rid, "eEntity": "mcs_serviceorder", "joinName": self.JOIN_NAMES.get(int(f["handling"]), ""),
+                "mcs_productid": path[-1]["code"], "mcs_parentmaterialcode": path[-2]["code"] if len(path) > 1 else "",
+                "productgroupId": opts["product_group"], "mcs_parentIndex": len(path) - 1, "mcs_handlingmethod": int(f["handling"])}
+        repair_ok = True
+        try:
+            self._action("Service_ServiceOrderFaultCodeApi", {"Data": json.dumps(data, ensure_ascii=False)})
+        except NeedLogin:
+            raise
+        except Exception:  # noqa: BLE001 - 维修代码没匹配上不影响故障代码；D365 里可以再改
+            repair_ok = False
+        return {"id": fid, "no": r.get("mcs_name") or "", "repair_code_matched": repair_ok}
 
     def delete_part(self, part_id: str) -> str:
         """删掉还没申请（不在借料单上）、没核销、没消耗的服务配件。"""

@@ -15,6 +15,13 @@ token 缺失或过期时返回 code 10001。SIS 登录有验证码，所以由�
   「authHystrixInterface failed」。返回 data: {data: [...], totalElements}，每行是一个适用的主机或产品组：
   newPartChildrenLst（替代后的物料号 / 名称 / 数量）、relationType（1对1替换…）、replaceDirection（单向 / 双向）、
   isForce（是否强制）、replaceType（基于主机 / 基于产品组）、groupMachineName。名称只有中文（langType 不影响）
+
+整机结构（同 SIS「产品图册」左边的树；D365 故障代码的「故障部位 1–4」就是这棵树上的一条路径）：
+  POST /api-gateway/customer/equipmentInfo/queryByEquipment  表单 equipmentCode、language
+       → data.equipmentJson.bomTree：整机（belongLevel 1）和它下面一级；SIS 没有这台机器的数据时为空
+  POST /api-gateway/customer/equipmentInfo/queryChildren  表单 equipmentCode、belongLevel、partCode、
+       parentPartVersion（节点的 partVersion）、id（节点 id）、language，其余参数留空 → data：下一级节点
+  节点：id、partCode（如 STH011392814）、partVersion、belongLevel、partName（中文）、enPartName、childrenFlag
 """
 from __future__ import annotations
 
@@ -135,6 +142,26 @@ class Sis:
         if code != "0":
             raise RuntimeError(j.get("message") or "SIS 查询失败")
         return j.get("data") or {}
+
+    # ---------- 整机结构（故障部位） ----------
+    @staticmethod
+    def _node(n: dict) -> dict:
+        return {"id": str(n.get("id") or ""), "code": n.get("partCode") or "", "version": n.get("partVersion") or "",
+                "level": int(n.get("belongLevel") or 0), "name_zh": n.get("partName") or "", "name_en": n.get("enPartName") or "",
+                "has_children": str(n.get("childrenFlag")).lower() == "true"}
+
+    def structure(self, equipment: str) -> list[dict]:
+        """整机（第 1 级）和下面一级。SIS 里没有这台机器的结构数据时返回 []。"""
+        data = self._form("/customer/equipmentInfo/queryByEquipment", {"equipmentCode": equipment.strip(), "language": "en_US"})
+        tree = ((data or {}).get("equipmentJson") or {}).get("bomTree") or []
+        return [self._node(n) for n in tree if n.get("partCode")]
+
+    def children(self, equipment: str, node: dict) -> list[dict]:
+        data = self._form("/customer/equipmentInfo/queryChildren", {
+            "equipmentCode": equipment.strip(), "belongLevel": node["level"], "partCode": node["code"],
+            "parentPartVersion": node.get("version") or "", "topCode": "", "pictureVersion": "", "oneTypeOneBookFlag": "",
+            "userRoleType": "", "id": node["id"], "language": "en_US"})
+        return [self._node(n) for n in (data if isinstance(data, list) else []) if n.get("partCode")]
 
     def replacements(self, part_no: str) -> list[dict]:
         """配件的替代件。SIS 按适用的主机 / 产品组一行行列出，同一组替代件合并成一条：

@@ -390,6 +390,59 @@ class Api:
             self._sync.sync_parts([o["d365_id"]])
         return {**self.order_parts(oid), **r}
 
+    # ---------- 服务项目 → 其他费用（直接读写 D365，不存本地） ----------
+    def order_fees(self, oid):
+        """这单的其他费用。D365 没登录时返回 need_login，界面提示。"""
+        o = self._d365_order(oid)
+        try:
+            return {"fees": self._d365.other_fees(o["d365_id"])}
+        except NeedLogin as e:
+            return {"need_login": True, "message": str(e)}
+
+    def fee_types(self, oid):
+        o = self._d365_order(oid)
+        return self._d365_call(self._d365.fee_types, o["d365_id"])
+
+    @_keeps_order
+    def add_order_fees(self, oid, items):
+        """一次加多项其他费用：items = [{fee: {id, code, name}, qty, description}]。"""
+        o = self._d365_order(oid)
+        r = self._d365_call(self._d365.add_other_fees, o["d365_id"],
+                            [{"fee": it["fee"], "qty": float(it.get("qty") or 0), "description": it.get("description") or ""}
+                             for it in items or []])
+        return {**self.order_fees(oid), **r}
+
+    # ---------- 故障诊断 → 故障代码（故障部位从 SIS 整机结构里选，直接读写 D365） ----------
+    def order_faults(self, oid):
+        o = self._d365_order(oid)
+        try:
+            return {"faults": self._d365.fault_codes(o["d365_id"])}
+        except NeedLogin as e:
+            return {"need_login": True, "message": str(e)}
+
+    def fault_options(self, oid):
+        o = self._d365_order(oid)
+        return self._d365_call(self._d365.fault_options, o["d365_id"])
+
+    def sis_structure(self, equipment):
+        """这台机器在 SIS 里的整机结构（整机和下面一级）。SIS 没登录 / 过期时返回 need_login。"""
+        try:
+            return {"nodes": self._sis.structure(equipment or "")}
+        except NeedLogin as e:
+            return {"need_login": True, "message": str(e)}
+
+    def sis_children(self, equipment, node):
+        try:
+            return {"nodes": self._sis.children(equipment or "", node or {})}
+        except NeedLogin as e:
+            return {"need_login": True, "message": str(e)}
+
+    @_keeps_order
+    def add_order_fault(self, oid, fault):
+        o = self._d365_order(oid)
+        r = self._d365_call(self._d365.add_fault_code, o["d365_id"], fault or {})
+        return {**self.order_faults(oid), "added": r}
+
     @_keeps_order
     def delete_order_part(self, oid, part_id):
         o = self._d365_order(oid)

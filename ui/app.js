@@ -397,7 +397,9 @@ async function openOrder(id) {
     ${o.search_only ? `<div class="check warn-box row"><span>${t('这单是从「查工单」打开的，没有进订单清单、排班和统计。在这单上做了 D365 操作后会自动加入。')}</span><button id="od-keep" style="margin-left:auto">${t('加入订单清单')}</button></div>` : ''}
     ${fromD365 ? d365ActionsHtml(o) + visitPlanHtml(o) +
       `<div class="card act progress"><div class="row"><b>${t('处理进度')}</b><span class="muted small">${t('工程师在 D365 / App 里填写，随同步更新')}</span></div><div id="od-progress"><div class="muted small">${t('读取中…')}</div></div></div>` +
-      `<div class="card act parts"><b>${t('配件')}</b><div id="od-parts"></div></div>` : ''}
+      `<div class="card act parts"><b>${t('配件')}</b><div id="od-parts"></div></div>` +
+      `<div class="card act fees"><b>${t('其他费用')}</b><div id="od-fees"></div></div>` +
+      `<div class="card act faults"><b>${t('故障代码')}</b><div id="od-faults"></div></div>` : ''}
     <div class="card">
     <b>${fromD365 ? `${t('本地记录')} <span class="muted small">${t('（只保存在软件里，不写回 D365）')}</span>` : t('订单信息')}</b>
     <form class="form" id="od-form" style="display:grid;gap:10px">
@@ -430,7 +432,7 @@ async function openOrder(id) {
   };
   S.curOrder = o;
   $('#od-form').addEventListener('input', () => { $('#od-form').dataset.dirty = '1'; });
-  if (fromD365) loadOrderParts(o.id).then(() => autoRefreshOrder(o.id));
+  if (fromD365) { loadOrderParts(o.id).then(() => autoRefreshOrder(o.id)); loadOrderFees(o.id); loadOrderFaults(o.id); }
   const reopen = () => { refreshView(); openOrder(o.id); };
   if ($('#od-plan-save')) $('#od-plan-save').onclick = () => safe(async () => {
     const day = $('#od-plan-day').value;
@@ -1672,6 +1674,229 @@ async function loadOrderParts(oid, refresh) {
     if (S.view === 'parts') loadParts();
   };
   $$('[data-open]', box).forEach(a => (a.onclick = () => a.dataset.open && api('open_url', a.dataset.open)));
+}
+
+// ======================= 工单详情：服务项目 → 其他费用（工时费、路途时间费、里程费等） =======================
+// 直接读写 D365：选费用类型、填数量，单价和金额由 D365 按价格表算。能加的状态同 D365：已派工之后、现场完工及以前
+const feeName = f => (LANG === 'en' ? f.name_en || f.name_zh : f.name_zh || f.name_en) || f.code || f.type || '';
+const feesOpen = code => code > 20 && code <= 100;
+
+async function loadOrderFees(oid) {
+  const box = $('#od-fees'); if (!box) return;
+  box.innerHTML = `<div class="muted small">${t('正在从 D365 读取…')}</div>`;
+  const r = await api('order_fees', oid).catch(e => ({error: e.message}));
+  if (!box.isConnected || (S.curOrder || {}).id !== oid) return;
+  if (r.error || r.need_login) { box.innerHTML = `<div class="muted small">${esc(r.error || r.message)}</div>`; return; }
+  const code = (S.curOrder || {}).d365_status_code;
+  const cur = (r.fees.find(f => f.amount_text) || {}).amount_text?.match(/^\D*/)[0] || '';
+  const total = r.fees.reduce((a, f) => a + Number(f.amount || 0), 0);
+  box.innerHTML = `<div class="row"><span class="muted small">${t('共 {{n}} 项，合计', {n: r.fees.length})} <b>${esc(cur)}${total.toFixed(2)}</b></span>
+      <button class="link" id="od-fees-refresh" style="margin-left:auto">${ic('refresh', 'sm')} ${t('从 D365 刷新')}</button></div>
+    ${feesOpen(code) ? `<div class="row"><button id="od-fee-add">${ic('plus')}${t('添加费用')}</button>
+      <span class="muted small">${t('单价和金额由 D365 按价格表算；改数量、删除请到 D365 里操作')}</span></div>`
+      : `<div class="muted small">${esc(t('当前状态 D365 不允许加其他费用（派工之后、现场完工及以前才可以）'))}</div>`}
+    ${r.fees.length ? `<table class="grid compact"><thead><tr><th>${t('费用')}</th><th>${t('数量')}</th><th>${t('单价')}</th><th>${t('金额')}</th><th>${t('收费')}</th></tr></thead><tbody>` +
+      r.fees.map(f => `<tr><td><span class="tag" style="margin:0 4px 0 0">${esc(f.type)}</span>${esc(feeName(f))}${f.description ? `<div class="sub-line" data-raw>${esc(f.description)}</div>` : ''}</td>
+        <td class="num">${qty(f.qty)}</td><td class="num nowrap">${esc(f.price_text)}</td><td class="num nowrap"><b>${esc(f.amount_text)}</b></td>
+        <td>${f.is_charge ? `<span class="badge b-处理中">${t('收费')}</span>` : `<span class="muted">${t('否')}</span>`}</td></tr>`).join('') + '</tbody></table>'
+      : `<div class="muted small">${t('这单还没有其他费用')}</div>`}`;
+  $('#od-fees-refresh').onclick = () => loadOrderFees(oid);
+  if ($('#od-fee-add')) $('#od-fee-add').onclick = () => addFeeDialog(oid);
+}
+
+// 添加费用：常用的费用类型（这些币种的工单上最近用得最多的）是快捷按钮，其它在下拉框里搜；可以一次加好几项
+function addFeeDialog(oid) {
+  modal(`<h2>${t('添加费用')}</h2>
+    <p class="muted small" style="margin:0">${t('同 D365 工单「服务项目 → 其他费用」：选费用类型、填数量（工时、路途按小时，里程按英里），单价和金额由 D365 按价格表算。')}</p>
+    <div id="af-body"><div class="empty">${t('正在从 D365 读取费用类型…')}</div></div>
+    <div class="actions"><button data-close>${t('取消')}</button><button class="primary" id="af-ok" disabled>${t('添加到 D365 工单')}</button></div>`, async (box, close) => {
+    $('[data-close]', box).onclick = close;
+    const types = await safe(() => api('fee_types', oid));
+    if (!types) { close(); return; }
+    const byId = Object.fromEntries(types.map(f => [f.id, f]));
+    const lines = [];  // [{fee, qty, description}]
+    const common = types.filter(f => f.common);
+    $('#af-body', box).innerHTML = `
+      ${common.length ? `<div class="row chips">${common.map(f => `<button class="chip" data-quick="${esc(f.id)}">${ic('plus', 'sm')}<span class="mono">${esc(f.code)}</span> ${esc(feeName(f))}</button>`).join('')}</div>` : ''}
+      <div class="row"><select id="af-type" style="flex:1"><option value="">${t('其它费用类型…')}</option>
+        ${types.map(f => `<option value="${esc(f.id)}">${esc(f.code)} · ${esc(feeName(f))}</option>`).join('')}</select>
+        <button id="af-add">${t('加入')}</button></div>
+      <div id="af-lines"></div>`;
+    searchable($('#af-type', box));
+    const render = () => {
+      $('#af-ok', box).disabled = !lines.length;
+      $('#af-ok', box).textContent = lines.length > 1 ? t('添加 {{n}} 项费用到 D365 工单', {n: lines.length}) : t('添加到 D365 工单');
+      $('#af-lines', box).innerHTML = lines.length ? `<table class="grid compact"><thead><tr><th>${t('费用')}</th><th style="width:110px">${t('数量')}</th><th>${t('描述（选填）')}</th><th></th></tr></thead><tbody>` +
+        lines.map((l, i) => `<tr><td><span class="mono small">${esc(l.fee.code)}</span> ${esc(feeName(l.fee))}</td>
+          <td><input type="number" min="0" step="0.01" value="${l.qty ?? ''}" data-q="${i}" placeholder="${t('数量')}"></td>
+          <td><input value="${esc(l.description)}" data-d="${i}" maxlength="100"></td>
+          <td><button class="link" data-rm="${i}">${t('移除')}</button></td></tr>`).join('') + '</tbody></table>'
+        : `<div class="empty">${t('点上面的常用费用，或在下拉框里选，再填数量')}</div>`;
+    };
+    const add = id => {
+      const fee = byId[id]; if (!fee) return;
+      lines.push({fee, qty: null, description: ''});
+      render();
+      const q = $(`[data-q="${lines.length - 1}"]`, box); q.focus();
+    };
+    box.addEventListener('click', e => {
+      const b = e.target.closest('[data-quick]'); if (b) { add(b.dataset.quick); return; }
+      if (e.target.closest('#af-add')) { add($('#af-type', box).value); return; }
+      const rm = e.target.closest('[data-rm]'); if (rm) { lines.splice(+rm.dataset.rm, 1); render(); }
+    });
+    $('#af-lines', box).oninput = e => {
+      if (e.target.dataset.q != null) lines[+e.target.dataset.q].qty = e.target.value === '' ? null : Number(e.target.value);
+      if (e.target.dataset.d != null) lines[+e.target.dataset.d].description = e.target.value;
+    };
+    $('#af-ok', box).onclick = async () => {
+      const bad = lines.find(l => !(l.qty > 0));
+      if (bad) { toast(t('{{name}} 的数量要大于 0', {name: bad.fee.code}), true); return; }
+      const list = lines.map(l => `${l.fee.code} ${feeName(l.fee)} × ${l.qty}`).join('\n');
+      if (!await ask(t('把这些费用加到 D365 工单？') + '\n\n' + list + '\n\n' + t('单价和金额由 D365 按价格表算。'), t('添加到 D365 工单'))) return;
+      $('#af-ok', box).disabled = true; $('#af-ok', box).textContent = t('正在添加…');
+      const res = await safe(() => api('add_order_fees', oid, lines.map(l => ({fee: l.fee, qty: l.qty, description: l.description}))));
+      if (!res) { render(); return; }
+      if (res.added.length) loadOrderFees(oid);
+      if (!res.failed.length) { close(); toast(t('已添加 {{n}} 项费用到 D365', {n: res.added.length})); return; }
+      const ok = new Set(res.added.map(a => a.id));
+      lines.splice(0, lines.length, ...lines.filter(l => !ok.has(l.fee.id)));
+      render();
+      toast((res.added.length ? t('已添加 {{n}} 个；', {n: res.added.length}) : '') + t('{{n}} 个没加上：', {n: res.failed.length}) +
+        res.failed.map(f => `${f.code} (${f.error})`).join('; '), true);
+    };
+    render();
+  }, {sticky: true});
+}
+
+// ======================= 工单详情：故障诊断 → 故障代码（故障部位从 SIS 整机结构里选） =======================
+// 同工程师 App：故障部位是 SIS 整机结构上的一条路径（最多 4 级），再选故障模式、归属、处理方式，填补充描述（英文）。
+// 维修代码由 D365 按处理方式自动匹配。能加的条件同 D365：「是否存在故障」不是否，派工之后、现场完工及以前
+const nodeName = n => (LANG === 'en' ? n.name_en || n.name_zh : n.name_zh || n.name_en) || n.code;
+
+async function loadOrderFaults(oid) {
+  const box = $('#od-faults'); if (!box) return;
+  box.innerHTML = `<div class="muted small">${t('正在从 D365 读取…')}</div>`;
+  const r = await api('order_faults', oid).catch(e => ({error: e.message}));
+  if (!box.isConnected || (S.curOrder || {}).id !== oid) return;
+  if (r.error || r.need_login) { box.innerHTML = `<div class="muted small">${esc(r.error || r.message)}</div>`; return; }
+  const code = (S.curOrder || {}).d365_status_code;
+  box.innerHTML = `<div class="row"><span class="muted small">${t('共 {{n}} 条', {n: r.faults.length})}</span>
+      <button class="link" id="od-faults-refresh" style="margin-left:auto">${ic('refresh', 'sm')} ${t('从 D365 刷新')}</button></div>
+    ${feesOpen(code) ? `<div class="row"><button id="od-fault-add">${ic('plus')}${t('添加故障代码（SIS）')}</button>
+      <span class="muted small">${t('故障部位从 SIS 整机结构里选，维修代码由 D365 自动匹配')}</span></div>` : ''}
+    ${r.faults.length ? r.faults.map(f => `<div class="prog">
+      <div class="row small"><b class="mono">${esc(f.no)}</b>${f.source ? `<span class="tag">${esc(f.source.toUpperCase())}</span>` : ''}
+        <span class="muted">${esc(f.created)}</span></div>
+      <div>${f.path.map(n => esc(n.name || n.code)).join(' <span class="muted">›</span> ')}</div>
+      <div class="small muted">${[f.mode && t('故障模式') + ': ' + esc(tt(f.mode)), f.handling && t('处理方式') + ': ' + esc(tt(f.handling)),
+        f.attribution && t('故障归属') + ': ' + esc(tt(f.attribution)), f.repair_code && t('维修代码') + ': ' + esc(tt(f.repair_code))].filter(Boolean).join(' · ')}</div>
+      ${f.description ? `<div class="prog-text" data-raw>${esc(f.description)}</div>` : ''}</div>`).join('')
+      : `<div class="muted small">${t('这单还没有故障代码')}</div>`}`;
+  $('#od-faults-refresh').onclick = () => loadOrderFaults(oid);
+  if ($('#od-fault-add')) $('#od-fault-add').onclick = () => addFaultDialog(oid);
+}
+
+function addFaultDialog(oid) {
+  modal(`<h2>${t('添加故障代码（SIS）')}</h2>
+    <p class="muted small" style="margin:0">${t('同工程师 App：在 SIS 里按这台机器的整机结构一级级选到出故障的部位（至少选到系统，最多 4 级），再选故障模式、故障归属、处理方式，补充描述用英文写。维修代码由 D365 按处理方式自动匹配。')}</p>
+    <div id="fa-body"><div class="empty">${t('正在从 D365 读取…')}</div></div>
+    <div class="actions"><button data-close>${t('取消')}</button><button class="primary" id="fa-ok" disabled>${t('添加到 D365 工单')}</button></div>`, async (box, close) => {
+    $('[data-close]', box).onclick = close;
+    const opt = await safe(() => api('fault_options', oid));
+    if (!opt) { close(); return; }
+    if (opt.blocker) { $('#fa-body', box).innerHTML = `<div class="check bad">${esc(opt.blocker)}</div>`; return; }
+    const eq = opt.equipment || (S.curOrder || {}).serial || '';
+    const path = [];     // 选中的部位：[{node, kids}]，第一个是整机
+    let level = [];      // 当前这一级可以选的
+    const lbl = o => LANG === 'en' ? o.en : o.zh;
+    $('#fa-body', box).innerHTML = `
+      <div class="row small"><span class="muted">${t('设备')}</span><b class="mono">${esc(eq) || '—'}</b></div>
+      <div id="fa-sis"></div>
+      <div class="sec small">${t('故障部位')}</div>
+      <div id="fa-crumb" class="row small"></div>
+      <div class="row"><input id="fa-filter" type="search" placeholder="${t('在这一级里筛选')}" style="flex:1"></div>
+      <div id="fa-level" class="table-wrap" style="max-height:30vh;min-height:60px"></div>
+      <div class="form two">
+        <label>${t('故障模式')} *<select id="fa-mode"><option value="">${t('请选择')}</option>
+          ${opt.modes.map(m => `<option value="${esc(m.id)}">${m.common ? '★ ' : ''}${esc(m.code)} · ${esc(m.name)}</option>`).join('')}</select></label>
+        <label>${t('处理方式')} *<select id="fa-hm" data-plain><option value="">${t('请选择')}</option>
+          ${opt.handlings.map(o => `<option value="${o.value}">${esc(lbl(o))}</option>`).join('')}</select></label>
+        <label class="wide">${t('故障归属')} *<select id="fa-at" data-plain><option value="">${t('请选择')}</option>
+          ${opt.attributions.map(o => `<option value="${o.value}">${esc(lbl(o))}</option>`).join('')}</select></label>
+        <label class="wide">${t('故障补充描述（英文）')}<textarea id="fa-desc" rows="3" maxlength="2000"></textarea></label>
+      </div>`;
+    searchable($('#fa-mode', box));
+    const sync = () => {
+      const ok = path.length >= 2 && $('#fa-mode', box).value && $('#fa-hm', box).value && $('#fa-at', box).value;
+      $('#fa-ok', box).disabled = !ok;
+    };
+    const drawCrumb = () => {
+      $('#fa-crumb', box).innerHTML = path.length ? path.map((p, i) => `<button class="link" data-crumb="${i}">${esc(nodeName(p.node))}</button>`).join(' <span class="muted">›</span> ')
+        : `<span class="muted">${t('还没选')}</span>`;
+    };
+    const drawLevel = () => {
+      const f = $('#fa-filter', box).value.trim().toLowerCase();
+      const rows = level.filter(n => !f || (n.name_en + ' ' + n.name_zh + ' ' + n.code).toLowerCase().includes(f));
+      $('#fa-level', box).innerHTML = path.length >= 4 ? `<div class="empty">${t('已经选到第 4 级（D365 最多记 4 级）')}</div>`
+        : rows.length ? `<table class="grid compact"><tbody>${rows.map(n => `<tr class="click" data-node="${esc(n.id)}"><td class="mono small nowrap">${esc(n.code)}</td>
+            <td>${esc(nodeName(n))}${LANG === 'en' || !n.name_en ? '' : `<span class="muted small"> · ${esc(n.name_en)}</span>`}</td></tr>`).join('')}</tbody></table>`
+        : `<div class="empty">${level.length ? t('没有符合的') : t('这一级下面没有更细的部位了，可以直接提交')}</div>`;
+      drawCrumb(); sync();
+    };
+    const loading = () => { $('#fa-level', box).innerHTML = `<div class="empty">${t('正在查 SIS…')}</div>`; };
+    const sisFail = r => {
+      if (r && r.need_login) { loginPrompt($('#fa-sis', box), 'SIS', 'sis_login', t('SIS 登录 12 小时有效'), start); $('#fa-level', box).innerHTML = ''; return true; }
+      return false;
+    };
+    const start = async () => {
+      $('#fa-sis', box).innerHTML = '';
+      if (!eq) { $('#fa-level', box).innerHTML = `<div class="check bad">${t('这单没有设备编号，查不了 SIS')}</div>`; return; }
+      loading();
+      const r = await api('sis_structure', eq).catch(e => ({error: e.message}));
+      if (sisFail(r)) return;
+      if (r.error) { $('#fa-level', box).innerHTML = `<div class="check bad">${esc(r.error)}</div>`; return; }
+      const root = r.nodes.find(n => n.level === 1);
+      if (!root) { $('#fa-level', box).innerHTML = `<div class="check bad">${t('SIS 里没有这台机器的整机结构，不能按 SIS 选故障部位（请到 D365 里加）')}</div>`; return; }
+      path.splice(0, path.length, {node: root, kids: r.nodes.filter(n => n.level === 2)});
+      level = path[0].kids; drawLevel();
+    };
+    const pick = async node => {
+      path.push({node, kids: []});
+      $('#fa-filter', box).value = '';
+      if (path.length >= 4) { level = []; drawLevel(); return; }
+      loading();
+      const r = await api('sis_children', eq, node).catch(e => ({error: e.message}));
+      if (sisFail(r)) return;
+      path[path.length - 1].kids = level = (r.nodes || []);
+      drawLevel();
+      if (r.error) toast(r.error, true);
+    };
+    box.addEventListener('click', e => {
+      const tr = e.target.closest('[data-node]');
+      if (tr) { const n = level.find(x => x.id === tr.dataset.node); if (n) pick(n); return; }
+      const c = e.target.closest('[data-crumb]');
+      if (c) { path.splice(+c.dataset.crumb + 1); level = path[path.length - 1].kids; $('#fa-filter', box).value = ''; drawLevel(); }
+    });
+    $('#fa-filter', box).oninput = drawLevel;
+    ['#fa-mode', '#fa-hm', '#fa-at'].forEach(id => ($(id, box).onchange = sync));
+    $('#fa-ok', box).onclick = async () => {
+      const mode = opt.modes.find(m => m.id === $('#fa-mode', box).value);
+      const hm = opt.handlings.find(o => String(o.value) === $('#fa-hm', box).value);
+      const summary = path.map(p => nodeName(p.node)).join(' › ') + '\n' + t('故障模式') + ': ' + mode.code + ' ' + mode.name + '\n' + t('处理方式') + ': ' + lbl(hm);
+      if (!await ask(t('在 D365 工单上加这条故障代码？') + '\n\n' + summary, t('添加到 D365 工单'))) return;
+      $('#fa-ok', box).disabled = true; $('#fa-ok', box).textContent = t('正在提交 D365…');
+      const res = await safe(() => api('add_order_fault', oid, {
+        path: path.map(p => ({code: p.node.code, name_en: p.node.name_en, name_zh: p.node.name_zh})),
+        mode: mode.id, attribution: $('#fa-at', box).value, handling: $('#fa-hm', box).value, description: $('#fa-desc', box).value}));
+      $('#fa-ok', box).textContent = t('添加到 D365 工单');
+      if (!res) { sync(); return; }
+      close();
+      toast(t('已在 D365 加故障代码 {{no}}', {no: res.added.no}) + (res.added.repair_code_matched ? '' : ' ' + t('（维修代码没有自动匹配上，可以到 D365 里补）')));
+      loadOrderFaults(oid);
+    };
+    drawCrumb();
+    start();
+  }, {sticky: true});
 }
 
 // ======================= 工作量 =======================
