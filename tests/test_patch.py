@@ -110,7 +110,8 @@ class Build(unittest.TestCase):
             for n in patch_tool.BASE_FILES:
                 shutil.copy2(ROOT / n, src / n)
             b = patch_tool.base(src)
-            (src / "main.py").write_bytes((src / "main.py").read_bytes().replace(b"\n", b"\r\n"))
+            raw = (src / "main.py").read_bytes().replace(b"\r\n", b"\n")  # Windows 上检出的本来就是 \r\n
+            (src / "main.py").write_bytes(raw.replace(b"\n", b"\r\n"))
             self.assertEqual(patch_tool.base(src), b, "Windows 检出的 \\r\\n 不影响指纹")
             with open(src / "backend/parts.py", "a") as f:
                 f.write("\nimport csv\n")
