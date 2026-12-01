@@ -396,6 +396,8 @@ async function openOrder(id) {
       <button class="icon subtle" id="od-close" title="${t('关闭')}">${ic('x')}</button></h2>
     ${o.search_only ? `<div class="check warn-box row"><span>${t('这单是从「查工单」打开的，没有进订单清单、排班和统计。在这单上做了 D365 操作后会自动加入。')}</span><button id="od-keep" style="margin-left:auto">${t('加入订单清单')}</button></div>` : ''}
     ${fromD365 ? d365ActionsHtml(o) + visitPlanHtml(o) +
+      `<div class="card act nodes"><div class="row"><b>${t('节点时间')}</b><span class="muted small">${t('工程师在 App / D365 里每改一次状态记一条')}</span>
+        <button class="link" id="od-nodes-refresh" style="margin-left:auto">${ic('refresh', 'sm')} ${t('从 D365 刷新')}</button></div><div id="od-nodes"></div></div>` +
       `<div class="card act progress"><div class="row"><b>${t('处理进度')}</b><span class="muted small">${t('工程师在 D365 / App 里填写，随同步更新')}</span></div><div id="od-progress"><div class="muted small">${t('读取中…')}</div></div></div>` +
       `<div class="card act parts"><b>${t('配件')}</b><div id="od-parts"></div></div>` +
       `<div class="card act fees"><b>${t('其他费用')}</b><div id="od-fees"></div></div>` +
@@ -432,7 +434,7 @@ async function openOrder(id) {
   };
   S.curOrder = o;
   $('#od-form').addEventListener('input', () => { $('#od-form').dataset.dirty = '1'; });
-  if (fromD365) { loadOrderParts(o.id).then(() => autoRefreshOrder(o.id)); loadOrderFees(o.id); loadOrderFaults(o.id); }
+  if (fromD365) { loadOrderParts(o.id).then(() => autoRefreshOrder(o.id)); loadOrderNodes(o.id); loadOrderFees(o.id); loadOrderFaults(o.id); }
   const reopen = () => { refreshView(); openOrder(o.id); };
   if ($('#od-plan-save')) $('#od-plan-save').onclick = () => safe(async () => {
     const day = $('#od-plan-day').value;
@@ -1689,12 +1691,13 @@ async function loadOrderFees(oid) {
   if (!box.isConnected || (S.curOrder || {}).id !== oid) return;
   if (r.error || r.need_login) { box.innerHTML = `<div class="muted small">${esc(r.error || r.message)}</div>`; return; }
   const code = (S.curOrder || {}).d365_status_code;
+  (S.fees ||= {})[oid] = r.fees;
   const cur = (r.fees.find(f => f.amount_text) || {}).amount_text?.match(/^\D*/)[0] || '';
   const total = r.fees.reduce((a, f) => a + Number(f.amount || 0), 0);
   box.innerHTML = `<div class="row"><span class="muted small">${t('共 {{n}} 项，合计', {n: r.fees.length})} <b>${esc(cur)}${total.toFixed(2)}</b></span>
       <button class="link" id="od-fees-refresh" style="margin-left:auto">${ic('refresh', 'sm')} ${t('从 D365 刷新')}</button></div>
     ${feesOpen(code) ? `<div class="row"><button id="od-fee-add">${ic('plus')}${t('添加费用')}</button>
-      <span class="muted small">${t('单价默认按 D365 价格表；数量、单价可以直接改，改完点保存，金额由 D365 重算；删除请到 D365 里操作')}</span></div>`
+      <span class="muted small">${t('单价默认按 D365 价格表；数量、单价、是否收费可以直接改，改完点保存，金额由 D365 重算；删除请到 D365 里操作')}</span></div>`
       : `<div class="muted small">${esc(t('当前状态 D365 不允许加其他费用（派工之后、现场完工及以前才可以）'))}</div>`}
     ${r.fees.length ? `<table class="grid compact fees-tb"><thead><tr><th>${t('费用')}</th><th>${t('数量')}</th><th>${t('单价')}</th><th>${t('金额')}</th><th>${t('收费')}</th><th></th></tr></thead><tbody>` +
       r.fees.map(f => `<tr data-fee="${esc(f.id)}" data-name="${esc(feeName(f))}"><td><span class="tag" style="margin:0 4px 0 0">${esc(f.type)}</span>${esc(feeName(f))}${f.description ? `<div class="sub-line" data-raw>${esc(f.description)}</div>` : ''}</td>
@@ -1703,13 +1706,16 @@ async function loadOrderFees(oid) {
              <td class="nowrap">${esc(cur)}<input type="number" class="fp" min="0" step="0.01" value="${f.price}" data-old="${f.price}" title="${t('单价')}"></td>`
           : `<td class="num">${qty(f.qty)}</td><td class="num nowrap">${esc(f.price_text)}</td>`}
         <td class="num nowrap"><b>${esc(f.amount_text)}</b></td>
-        <td>${f.is_charge ? `<span class="badge b-处理中">${t('收费')}</span>` : `<span class="muted">${t('否')}</span>`}</td>
+        <td>${feesEditable(code)
+          ? `<label class="nowrap small"><input type="checkbox" class="fc" ${f.is_charge ? 'checked' : ''} data-old="${f.is_charge ? 1 : 0}"> ${t('收费')}</label>`
+          : f.is_charge ? `<span class="badge b-处理中">${t('收费')}</span>` : `<span class="muted">${t('否')}</span>`}</td>
         <td>${feesEditable(code) ? `<button class="link" data-save-fee hidden>${t('保存')}</button>` : ''}</td></tr>`).join('') + '</tbody></table>'
       : `<div class="muted small">${t('这单还没有其他费用')}</div>`}`;
   $('#od-fees-refresh').onclick = () => loadOrderFees(oid);
-  // 改数量 / 单价：数值变了才显示「保存」；确认后写回 D365，金额由 D365 重算
-  const changed = tr => [['.fq'], ['.fp']].some(([c]) => Number($(c, tr).value) !== Number($(c, tr).dataset.old));
-  box.oninput = e => { const tr = e.target.closest('tr[data-fee]'); if (tr && $('.fq', tr)) $('[data-save-fee]', tr).hidden = !changed(tr); };
+  // 改数量 / 单价 / 是否收费：变了才显示「保存」；确认后写回 D365，金额由 D365 重算
+  const chargeChanged = tr => $('.fc', tr).checked !== ($('.fc', tr).dataset.old === '1');
+  const changed = tr => ['.fq', '.fp'].some(c => Number($(c, tr).value) !== Number($(c, tr).dataset.old)) || chargeChanged(tr);
+  box.oninput = box.onchange = e => { const tr = e.target.closest('tr[data-fee]'); if (tr && $('.fq', tr)) $('[data-save-fee]', tr).hidden = !changed(tr); };
   box.onclick = async e => {
     if (!e.target.matches('[data-save-fee]')) return;
     const tr = e.target.closest('tr[data-fee]'), q = $('.fq', tr), pr = $('.fp', tr);
@@ -1719,15 +1725,50 @@ async function loadOrderFees(oid) {
     const parts = [];
     if (nq !== Number(q.dataset.old)) parts.push(t('数量 {{a}} → {{b}}', {a: q.dataset.old, b: nq}));
     if (np !== Number(pr.dataset.old)) parts.push(t('单价 {{a}} → {{b}}', {a: cur + pr.dataset.old, b: cur + np}));
+    const ch = $('.fc', tr).checked;
+    if (chargeChanged(tr)) parts.push(t('是否收费 {{a}} → {{b}}', {a: ch ? t('否') : t('是'), b: ch ? t('是') : t('否')}));
     if (!await ask(t('把「{{name}}」改为：', {name: tr.dataset.name}) + '\n' + parts.join('\n') + '\n\n' + t('直接写入 D365，金额由 D365 重算。'), t('写入 D365'))) return;
     e.target.disabled = true;
     const res = await safe(() => api('update_order_fee', oid, tr.dataset.fee,
-      nq !== Number(q.dataset.old) ? nq : null, np !== Number(pr.dataset.old) ? np : null));
+      nq !== Number(q.dataset.old) ? nq : null, np !== Number(pr.dataset.old) ? np : null, chargeChanged(tr) ? ch : null));
     if (res) toast(t('已写入 D365'));
     loadOrderFees(oid);
   };
   if ($('#od-fee-add')) $('#od-fee-add').onclick = () => addFeeDialog(oid);
 }
+
+// ---------- 节点时间：D365 状态变更记录；按节点算路途（出发 → 到达）和现场（到达 → 暂停维修 / 现场完工）小时数 ----------
+const durText = ms => { const m = Math.round(ms / 60000); return m < 60 ? t('{{m}} 分', {m}) : m < 1440 ? t('{{h}} 小时 {{m}} 分', {h: Math.floor(m / 60), m: m % 60}) : t('{{d}} 天 {{h}} 小时', {d: Math.floor(m / 1440), h: Math.floor(m % 1440 / 60)}); };
+const NODE_CLASS = {73: 'n-pause', 96: 'n-pause', 15: 'n-bad', 100: 'n-done', 110: 'n-done', 130: 'n-done', 140: 'n-bad'};
+async function loadOrderNodes(oid) {
+  const box = $('#od-nodes'); if (!box) return;
+  box.innerHTML = `<div class="muted small">${t('正在从 D365 读取…')}</div>`;
+  $('#od-nodes-refresh').onclick = () => loadOrderNodes(oid);
+  const r = await api('order_nodes', oid).catch(e => ({error: e.message}));
+  if (!box.isConnected || (S.curOrder || {}).id !== oid) return;
+  if (r.error || r.need_login) { box.innerHTML = `<div class="muted small">${esc(r.error || r.message)}</div>`; return; }
+  (S.nodes ||= {})[oid] = r;
+  const at = s => new Date(s.replace(' ', 'T'));
+  const day = s => s.slice(5, 10), hm = s => s.slice(11, 16);
+  const items = r.nodes.map((n, i) => {
+    const prev = r.nodes[i - 1];
+    const gap = prev && prev.time && n.time ? `<span class="node-gap">${esc(durText(at(n.time) - at(prev.time)))}</span>` : '';
+    const sameDay = prev && prev.time && n.time && day(prev.time) === day(n.time);
+    return gap + `<span class="node ${NODE_CLASS[n.code] || ''}" title="${esc(n.time)}${n.operator ? ' · ' + esc(n.operator) : ''}">
+      <b>${esc(t(n.name))}</b><span>${sameDay ? esc(hm(n.time)) : esc(n.time.slice(5))}</span></span>`;
+  }).join('');
+  const open = {travel: t('工程师还在路上，这一段没算'), work: t('工程师还在现场，这一段没算')}[r.open] || '';
+  box.innerHTML = r.nodes.length ? `<div class="node-line">${items}</div>
+    <div class="row small node-sum"><span>${t('路途')} <b>${r.travel_hours}</b> h <span class="muted">${t('（出发 → 到达）')}</span></span>
+      <span>${t('现场')} <b>${r.work_hours}</b> h <span class="muted">${t('（到达 → 暂停维修 / 现场完工）')}</span></span>
+      ${r.trips > 1 ? `<span>${t('上门 {{n}} 次，已累加', {n: r.trips})}</span>` : ''}
+      ${open ? `<span class="muted">${esc(open)}</span>` : ''}</div>`
+    : `<div class="muted small">${t('还没有节点记录')}</div>`;
+}
+
+// 费用按节点带入数量：路途费 YSST = 路途小时，标准工时费 YSS = 现场小时
+const feeHourKind = f => /^YSST$/i.test(f.code) ? 'travel' : /^YSS$/i.test(f.code) ? 'work'
+  : /travel time|路途/i.test(`${f.name_en} ${f.name_zh}`) ? 'travel' : /working hours|工时/i.test(`${f.name_en} ${f.name_zh}`) ? 'work' : '';
 
 // 添加费用：常用的费用类型（这些币种的工单上最近用得最多的）是快捷按钮，其它在下拉框里搜；可以一次加好几项
 function addFeeDialog(oid) {
@@ -1736,8 +1777,11 @@ function addFeeDialog(oid) {
     <div id="af-body"><div class="empty">${t('正在从 D365 读取费用类型…')}</div></div>
     <div class="actions"><button data-close>${t('取消')}</button><button class="primary" id="af-ok" disabled>${t('添加到 D365 工单')}</button></div>`, async (box, close) => {
     $('[data-close]', box).onclick = close;
-    const types = await safe(() => api('fee_types', oid));
+    const [types, nodes] = await Promise.all([safe(() => api('fee_types', oid)),
+      (S.nodes || {})[oid] || api('order_nodes', oid).catch(() => null)]);
     if (!types) { close(); return; }
+    const hours = {travel: nodes?.travel_hours || 0, work: nodes?.work_hours || 0};
+    const existing = (S.fees || {})[oid] || [];
     const byId = Object.fromEntries(types.map(f => [f.id, f]));
     const lines = [];  // [{fee, qty, description}]
     const common = types.filter(f => f.common);
@@ -1746,13 +1790,16 @@ function addFeeDialog(oid) {
       <div class="row"><select id="af-type" style="flex:1"><option value="">${t('其它费用类型…')}</option>
         ${types.map(f => `<option value="${esc(f.id)}">${esc(f.code)} · ${esc(feeName(f))}</option>`).join('')}</select>
         <button id="af-add">${t('加入')}</button></div>
+      ${hours.travel || hours.work ? `<div class="muted small">${ic('clock', 'sm')} ${t('按节点时间：路途 {{a}} h，现场 {{b}} h。加路途费（YSST）、标准工时费（YSS）时自动带入数量，可以改。', {a: hours.travel, b: hours.work})}</div>` : ''}
       <div id="af-lines"></div>`;
     searchable($('#af-type', box));
     const render = () => {
       $('#af-ok', box).disabled = !lines.length;
       $('#af-ok', box).textContent = lines.length > 1 ? t('添加 {{n}} 项费用到 D365 工单', {n: lines.length}) : t('添加到 D365 工单');
-      $('#af-lines', box).innerHTML = lines.length ? `<table class="grid compact"><thead><tr><th>${t('费用')}</th><th style="width:100px">${t('数量')}</th><th style="width:120px">${t('单价')}</th><th>${t('描述（选填）')}</th><th></th></tr></thead><tbody>` +
-        lines.map((l, i) => `<tr><td><span class="mono small">${esc(l.fee.code)}</span> ${esc(feeName(l.fee))}</td>
+      $('#af-lines', box).innerHTML = lines.length ? `<table class="grid compact"><thead><tr><th style="min-width:220px">${t('费用')}</th><th style="width:90px">${t('数量')}</th><th style="width:110px">${t('单价')}</th><th>${t('描述（选填）')}</th><th></th></tr></thead><tbody>` +
+        lines.map((l, i) => `<tr><td><span class="mono small">${esc(l.fee.code)}</span> ${esc(feeName(l.fee))}
+            ${l.auto ? `<div class="sub-line">${ic('clock', 'sm')} ${esc(l.auto === 'travel' ? t('按节点：出发 → 到达') : t('按节点：到达 → 现场完工'))}</div>` : ''}
+            ${l.dup ? `<div class="sub-line warn-text">${esc(t('这单已有 {{code}} 数量 {{q}}（App 到达时会自动加路途费），注意别重复', {code: l.fee.code, q: l.dup}))}</div>` : ''}</td>
           <td><input type="number" min="0" step="0.01" value="${l.qty ?? ''}" data-q="${i}" placeholder="${t('数量')}"></td>
           <td><input type="number" min="0" step="0.01" value="${l.price ?? ''}" data-p="${i}" placeholder="${t('按价格表')}" title="${t('留空 = 按 D365 价格表')}"></td>
           <td><input value="${esc(l.description)}" data-d="${i}" maxlength="100"></td>
@@ -1761,7 +1808,9 @@ function addFeeDialog(oid) {
     };
     const add = id => {
       const fee = byId[id]; if (!fee) return;
-      lines.push({fee, qty: null, price: null, description: ''});
+      const kind = feeHourKind(fee);
+      const dup = existing.filter(f => f.type === fee.code).reduce((a, f) => a + Number(f.qty || 0), 0);
+      lines.push({fee, qty: kind && hours[kind] ? hours[kind] : null, auto: kind && hours[kind] ? kind : '', dup: dup ? qty(dup) : '', price: null, description: ''});
       render();
       const q = $(`[data-q="${lines.length - 1}"]`, box); q.focus();
     };

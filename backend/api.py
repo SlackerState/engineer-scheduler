@@ -444,12 +444,21 @@ class Api:
         return {**self.order_faults(oid), "added": r}
 
     @_keeps_order
-    def update_order_fee(self, oid, fee_id, qty=None, price=None):
-        """改其他费用的数量 / 单价（写回 D365，金额由 D365 重算）。"""
+    def update_order_fee(self, oid, fee_id, qty=None, price=None, is_charge=None):
+        """改其他费用的数量 / 单价 / 是否收费（写回 D365，金额由 D365 重算）。"""
         o = self._d365_order(oid)
         self._d365_call(self._d365.update_other_fee, o["d365_id"], fee_id,
-                        None if qty in (None, "") else float(qty), None if price in (None, "") else float(price))
+                        None if qty in (None, "") else float(qty), None if price in (None, "") else float(price),
+                        None if is_charge is None else bool(is_charge))
         return self.order_fees(oid)
+
+    def order_nodes(self, oid):
+        """工单各节点时间和按节点算的路途 / 现场小时数。D365 没登录时返回 need_login。"""
+        o = self._d365_order(oid)
+        try:
+            return self._d365.order_nodes(o["d365_id"])
+        except NeedLogin as e:
+            return {"need_login": True, "message": str(e)}
 
     @_keeps_order
     def delete_order_part(self, oid, part_id):

@@ -55,6 +55,47 @@ def to_local(ts: str | None) -> str:
         return ts
 
 
+# 工单状态（mcs_orderstatus）→ 节点名称（界面按语言翻译）
+NODE_NAMES = {10: "已创建", 15: "已取消", 20: "已派工", 70: "已接收", 73: "暂停出发", 75: "已出发", 80: "到达仓库",
+              85: "离开仓库", 90: "已到达", 95: "开始维修", 96: "暂停维修", 100: "现场完工", 105: "提交审批",
+              110: "服务完工", 130: "远程完工", 140: "异常完工", 150: "逾期暂停服务", 160: "逾期让步申请"}
+TRAVEL_START, ARRIVED, REPAIR_START = 75, 90, 95
+TRAVEL_STOP = {73, 90}                   # 路途到这些节点为止
+WORK_STOP = {15, 73, 75, 96, 100, 130, 140}  # 现场工作到这些节点为止（暂停维修、再出发、现场完工等）
+
+
+def _parse_ts(ts: str | None):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")) if ts else None
+    except ValueError:
+        return None
+
+
+def node_hours(events: list[tuple[int, datetime | None]]) -> dict:
+    """按节点算小时数（保留两位，同 App 到达时自动加的路途费）：
+    路途 = 每次 已出发 → 已到达（或暂停出发）之和；现场 = 每次 已到达 → 暂停维修 / 现场完工 / 再次出发 之和。
+    还没结束的一段（如已到达还没完工）不算，open 标出来。"""
+    travel = work = 0.0
+    t0 = w0 = None
+    trips = 0
+    for code, t in events:
+        if t is None:
+            continue
+        if code == TRAVEL_START and t0 is None:
+            t0 = t
+        if code in WORK_STOP and w0 is not None:
+            work += (t - w0).total_seconds()
+            w0 = None
+        if code in TRAVEL_STOP and t0 is not None:
+            travel += (t - t0).total_seconds()
+            t0 = None
+            trips += code == ARRIVED
+        if code in (ARRIVED, REPAIR_START) and w0 is None:
+            w0 = t
+    return {"travel_hours": round(travel / 3600, 2), "work_hours": round(work / 3600, 2), "trips": trips,
+            "open": "travel" if t0 else ("work" if w0 else "")}
+
+
 def _q(v: str) -> str:
     return v.replace("'", "''")
 
@@ -279,6 +320,27 @@ class D365:
                  "amount": r.get("mcs_amount") or 0, "amount_text": str(_fv(r, "mcs_amount") or ""),
                  "is_charge": bool(r.get("mcs_ischarge")), "description": r.get("mcs_description") or ""} for r in rows]
 
+    def order_nodes(self, rid: str) -> dict:
+        """工单各节点时间：D365 的状态变更记录（mcs_serviceorderstatuschangerecord，工程师 App / D365 每改一次状态记一条），
+        外加客户下单时间。按节点算路途（出发 → 到达）和现场（到达 → 暂停维修 / 现场完工）小时数，多次上门的累加。"""
+        o = self.browser.fetch_json(self.base, self._api(f"{ENTITY_SET}({rid})?$select=mcs_customerordertime,createdon"))
+        rows = self.get_all("mcs_serviceorderstatuschangerecords?$select=createdon,mcs_orderstatus,_mcs_operator_value"
+                            f"&$filter={quote(f'_mcs_serviceorder_value eq {rid}')}&$orderby=createdon asc")
+        nodes, events = [], []
+        start = o.get("mcs_customerordertime") or o.get("createdon")
+        if start:
+            nodes.append({"code": 0, "name": "客户下单", "time": to_local(start), "operator": ""})
+        for r in rows:
+            code, ts = r.get("mcs_orderstatus") or 0, r.get("createdon")
+            t = _parse_ts(ts)
+            # App 偶尔同一状态连点几次：一两分钟内重复的只留第一条
+            if events and events[-1][0] == code and t and events[-1][1] and (t - events[-1][1]).total_seconds() < 180:
+                continue
+            events.append((code, t))
+            nodes.append({"code": code, "name": NODE_NAMES.get(code) or str(_fv(r, "mcs_orderstatus") or code),
+                          "time": to_local(ts), "operator": str(_fv(r, "_mcs_operator_value") or "")})
+        return {"nodes": nodes, **node_hours(events)}
+
     def fee_types(self, rid: str) -> list[dict]:
         """这张工单能选的费用类型：同 D365 表单的筛选（serviceotherfee.js 的 FilterOtherFeeLookup）——不限国家的，
         或本国且价格表不限产品组 / 是本工单产品组的。按同币种工单上最近用得多少排序，常用的标 common。"""
@@ -451,10 +513,12 @@ class D365:
             repair_ok = False
         return {"id": fid, "no": r.get("mcs_name") or "", "repair_code_matched": repair_ok}
 
-    def update_other_fee(self, rid: str, fee_id: str, qty: float | None = None, price: float | None = None) -> None:
+    def update_other_fee(self, rid: str, fee_id: str, qty: float | None = None, price: float | None = None,
+                         is_charge: bool | None = None) -> None:
         """改其他费用的数量 / 单价，金额由 D365 插件重算。能改的状态同 D365 表单（serviceotherfee.js）：
-        工单没取消、服务完工之前（含现场完工），之后整张表单只读。"""
-        if qty is None and price is None:
+        工单没取消、服务完工之前（含现场完工），之后整张表单只读。是否收费表单上也能改，D365 插件
+        （ServiceOtherFeePostIsChargeUpdatePlugin）随后处理。"""
+        if qty is None and price is None and is_charge is None:
             return
         if qty is not None and qty <= 0:
             raise RuntimeError(tr('数量要大于 0'))
@@ -469,6 +533,8 @@ class D365:
             body["mcs_quantity"] = float(qty)
         if price is not None:
             body["mcs_price"] = float(price)
+        if is_charge is not None:
+            body["mcs_ischarge"] = bool(is_charge)
         self.browser.fetch_json(self.base, self._api(f"mcs_serviceotherfees({fee_id})"), method="PATCH", body=body, headers={"If-Match": "*"})
 
     def delete_part(self, part_id: str) -> str:

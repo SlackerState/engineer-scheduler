@@ -318,6 +318,8 @@ td.st-blank { color: var(--muted); }
 .card.act.plan, .card.act.parts, .card.progress { background: var(--surface); }
 .parts-tb input.cq { width: 60px; min-height: 26px; padding: 0 4px; }
 .fees-tb input.fq, .fees-tb input.fp { width: 76px; min-height: 26px; padding: 0 4px; }
+.grid input[type=checkbox] { width: 15px; min-height: 0; padding: 0; }
+.fees-tb label { display: inline-flex; align-items: center; gap: 4px; }
 .prog { padding: 8px 0; border-top: 1px solid var(--line); }
 .prog:first-child { border-top: none; padding-top: 0; }
 .prog-text { white-space: pre-wrap; word-break: break-word; line-height: 1.5; margin-top: 2px; }
@@ -397,3 +399,16 @@ td.st-blank { color: var(--muted); }
   * { transition: none !important; }
   button:active, .btn:active { transform: none; }
 }
+
+/* 工单详情：节点时间 */
+.node-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 0; margin: 6px 0; }
+.node { display: inline-flex; flex-direction: column; padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); line-height: 1.3; }
+.node b { font-size: 12px; font-weight: 600; }
+.node span { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.node.n-pause { background: var(--warn-soft); border-color: var(--warn-line); }
+.node.n-done { background: var(--good-soft); border-color: var(--good-line); }
+.node.n-bad { background: var(--bad-soft); border-color: var(--bad-line); }
+.node-gap { font-size: 11px; color: var(--muted); padding: 0 4px; white-space: nowrap; }
+.node-gap::before { content: "→ "; }
+.node-sum { gap: 16px; flex-wrap: wrap; }
+.warn-text { color: var(--warn); }

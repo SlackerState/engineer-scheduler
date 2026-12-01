@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest import mock
 
-from backend.d365 import D365, WORD_JS
+from backend.d365 import D365, FV, WORD_JS, node_hours
 
 
 class ServiceOrderWord(unittest.TestCase):
@@ -110,10 +110,48 @@ class OtherFees(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 d.update_other_fee("so1", "of1", qty=2)
             self.assertFalse(any(c.kwargs.get("method") == "PATCH" for c in browser.fetch_json.call_args_list))
+        d, browser = self.d365()
+        d.update_other_fee("so1", "of1", is_charge=True)  # 是否收费同 D365 表单可以改
+        self.assertEqual(browser.fetch_json.call_args_list[-1].kwargs["body"], {"mcs_ischarge": True})
         d, _ = self.d365()
         for kw in ({"qty": 0}, {"price": -1}):
             with self.assertRaises(RuntimeError):
                 d.update_other_fee("so1", "of1", **kw)
+
+
+class Nodes(unittest.TestCase):
+    @staticmethod
+    def ev(*pairs):
+        from datetime import datetime, timezone
+        return [(c, datetime.fromisoformat(f"2026-11-{t}").replace(tzinfo=timezone.utc)) for c, t in pairs]
+
+    def test_travel_and_work_with_pause_repair(self):
+        # 真实工单：出发 09:05 → 到达 10:16（路途 1.18），到达 → 暂停维修 12:01、再到达 16:55 → 现场完工 17:29（现场 1.75 + 0.57）
+        r = node_hours(self.ev((20, "20T08:00"), (70, "20T08:10"), (75, "20T09:05"), (90, "20T10:16"), (96, "20T12:01"),
+                               (90, "20T16:55"), (100, "20T17:29"), (105, "30T15:26")))
+        self.assertEqual((r["travel_hours"], r["work_hours"], r["trips"], r["open"]), (1.18, 2.32, 1, ""))
+
+    def test_second_visit_adds_up_and_open_leg_not_counted(self):
+        # 第一次去了现场暂停维修，过几天再出发：两段路途、两段现场都累加
+        r = node_hours(self.ev((75, "06T10:23"), (90, "06T10:50"), (96, "06T11:09"), (75, "13T09:23"), (90, "13T11:42"), (100, "13T13:43")))
+        self.assertEqual((r["travel_hours"], r["work_hours"], r["trips"]), (2.77, 2.33, 2))
+        r = node_hours(self.ev((75, "01T08:00"), (90, "01T09:30")))  # 还在现场
+        self.assertEqual((r["travel_hours"], r["work_hours"], r["open"]), (1.5, 0, "work"))
+        r = node_hours(self.ev((75, "01T08:00"), (73, "01T08:30")))  # 暂停出发：路途到暂停为止
+        self.assertEqual((r["travel_hours"], r["open"]), (0.5, ""))
+
+    def test_order_nodes_reads_status_changes_and_skips_repeated_taps(self):
+        browser = mock.Mock()
+        browser.fetch_json.side_effect = lambda base, url, **kw: (
+            {"mcs_customerordertime": "2026-12-01T10:26:01Z"} if "mcs_customerordertime" in url else {"value": [
+                {"mcs_orderstatus": 75, "createdon": "2026-12-01T10:48:49Z", "_mcs_operator_value" + FV: "Ryan"},
+                {"mcs_orderstatus": 75, "createdon": "2026-12-01T10:49:20Z"},  # App 连点两次
+                {"mcs_orderstatus": 90, "createdon": "2026-12-01T12:06:07Z"},
+                {"mcs_orderstatus": 100, "createdon": "2026-12-01T14:42:11Z"}]})
+        r = D365(browser, lambda: {"d365_url": "https://x.crm4.dynamics.com"}).order_nodes("so1")
+        self.assertEqual([n["name"] for n in r["nodes"]], ["客户下单", "已出发", "已到达", "现场完工"])
+        self.assertEqual(r["nodes"][1]["operator"], "Ryan")
+        self.assertEqual((r["travel_hours"], r["work_hours"]), (1.29, 2.6))
 
 
 class FaultCodes(unittest.TestCase):
