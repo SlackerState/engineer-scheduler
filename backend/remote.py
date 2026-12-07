@@ -45,11 +45,18 @@ def private_key_copy(src: str, dest_dir: Path | None = None) -> str:
         dest.chmod(0o666)
         dest.unlink()
     dest.write_bytes(data)
-    user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip("\\")
-    r = subprocess.run(["icacls", str(dest), "/inheritance:r", "/grant:r", f"{user}:F"], capture_output=True,
-                       creationflags=_NO_WINDOW)
-    if r.returncode:
-        raise RuntimeError(tr('改密钥文件权限失败：{{err}}', err=(r.stdout + r.stderr).decode("utf-8", "replace").strip()[:300]))
+    # 只留当前用户：去掉继承的权限，按 SID 授权（中文系统、域账号都不用管名字），再删掉常见的「其他人」
+    # （OWNER RIGHTS、CREATOR OWNER、Everyone、Authenticated Users、Users、INTERACTIVE），Windows 的 ssh 才肯用
+    who = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, creationflags=_NO_WINDOW)
+    sid = who.stdout.decode("ascii", "ignore").strip().split(",")[-1].strip('" \r\n')
+    if not sid.startswith("S-"):
+        raise RuntimeError(tr('改密钥文件权限失败：{{err}}', err="whoami"))
+    for args in (["/inheritance:r"], ["/grant:r", f"*{sid}:F"],
+                 ["/remove:g", "*S-1-3-4", "*S-1-3-0", "*S-1-1-0", "*S-1-5-11", "*S-1-5-32-545", "*S-1-5-4"]):
+        r = subprocess.run(["icacls", str(dest), *args], capture_output=True, creationflags=_NO_WINDOW)
+        if r.returncode:
+            raise RuntimeError(tr('改密钥文件权限失败：{{err}}',
+                                  err=(r.stdout + r.stderr).decode("utf-8", "replace").strip()[:300]))
     return str(dest)
 
 

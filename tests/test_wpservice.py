@@ -85,7 +85,8 @@ class KeyCopy(unittest.TestCase):
             key = private_key_copy(str(src), out)
             self.assertNotIn(b"\r\n", Path(key).read_bytes())
             r = subprocess.run(["ssh-keygen", "-y", "-f", key], capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stderr)
+            acl = subprocess.run(["icacls", key], capture_output=True, text=True).stdout
+            self.assertEqual(r.returncode, 0, r.stderr + acl)
             self.assertEqual(private_key_copy(str(src), out), key)  # 内容没变：不重写
             src.write_bytes(src.read_bytes() + b"\r\n")
             self.assertEqual(private_key_copy(str(src), out), key)  # 换了密钥：能覆盖只读的旧文件
