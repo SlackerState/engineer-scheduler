@@ -23,7 +23,6 @@ from . import net
 from .d365 import D365, ENTITY_SET, FV
 
 ACCEPTED, DEPARTED, ARRIVED, PAUSE_REPAIR, ONSITE_DONE = 70, 75, 90, 96, 100
-PARTS_LOCKED = {15, 100, 105, 110, 130, 140}
 # 英国的维修 30、保养 80、40 类单，现场完工前「评估是否通过」（mcs_ispassed，环境安全 / 风险评估）必须勾上，
 # 不然 D365 表单提示 RiskAssessmentNotPassed 不让完工（mcs_serviceorder.js；服务代理商模式 20 不查）
 RISK_ORDER_TYPES = {30, 80, 40}  # 这些状态 D365 不让再加配件（同 d365.FINAL_CODES）
@@ -160,16 +159,9 @@ class FieldOps:
         return fid
 
     # ---------- 配件 ----------
-    def find_parts(self, nos: list[str]) -> dict[str, dict]:
-        """按完整物料号查 D365 物料主数据：{物料号（大写）: {id, no, name}}。"""
-        return self.d.find_parts(nos)
-
-    def add_part(self, rid: str, part: dict, qty: float) -> str:
-        """给工单加一个服务配件（待申请），同工作台「添加配件」。返回 D365 的行号。"""
-        r = self.d.add_parts(rid, [{"part": part, "qty": qty}])
-        if r.get("failed"):
-            raise RuntimeError(r["failed"][0].get("error") or tr('加配件失败'))
-        return (r.get("added") or [{}])[0].get("line") or ""
+    def set_consumption(self, sp_id: str, qty: float):
+        """服务配件的消耗数量（同工作台：0 ≤ 消耗 ≤ 确认数量，提交审批 / 服务完工后不能改）。"""
+        return self.d.set_consumption(sp_id, qty)
 
     def parts_and_borrows(self, rid: str) -> tuple[list[dict], dict[str, dict]]:
         """这单的服务配件和借料单（id → 借料单）。"""

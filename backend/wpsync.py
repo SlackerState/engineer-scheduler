@@ -59,13 +59,13 @@ CREATE TABLE IF NOT EXISTS wp_files (
     name TEXT DEFAULT '',
     at TEXT DEFAULT (datetime('now', 'localtime'))
 );
-CREATE TABLE IF NOT EXISTS wp_parts (
-    prt_id TEXT PRIMARY KEY,         -- WorkPal 的 PRT-…
+CREATE TABLE IF NOT EXISTS wp_part_lines (
+    sp_id TEXT PRIMARY KEY,          -- D365 服务配件 mcs_servicepartid
     d365_id TEXT NOT NULL,
-    code TEXT DEFAULT '',            -- 物料号
-    qty REAL,
-    state TEXT DEFAULT '',           -- added 已加到 D365 / missing D365 里没有这个物料号
-    line TEXT DEFAULT '',            -- D365 服务配件行号
+    prt_id TEXT DEFAULT '',          -- 列到 WorkPal 工单 Parts 的那一行 PRT-…
+    code TEXT DEFAULT '',
+    qty REAL,                        -- 列过去的数量（Required），也是消耗的上限
+    used REAL,                       -- 写进 D365 的消耗数量（完工时写；空 = 还没写）
     at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 CREATE TABLE IF NOT EXISTS wp_part_notes (
@@ -130,30 +130,6 @@ def file_type(caption: str, photo: bool = True) -> str:
 
 
 # ---------- 配件 ----------
-PART_NO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-/]{4,}$")
-
-
-def part_code(p: dict) -> str:
-    """WorkPal 配件的物料号：part_code，没有就看描述开头（以前常写成「60333590 BELT」）。要有数字才算。"""
-    code = (p.get("part_code") or "").strip()
-    if not code:
-        first = (p.get("part_description") or "").strip().split(" ")[0]
-        code = first if PART_NO.match(first) else ""
-    return code if any(c.isdigit() for c in code) else ""
-
-
-def part_qty(p: dict) -> float:
-    """需要的数量（part_quantity_required）有填就用它，不然用 part_quantity。"""
-    for k in ("part_quantity_required", "part_quantity"):
-        try:
-            q = float(p.get(k) or 0)
-        except ValueError:
-            q = 0
-        if q > 0:
-            return q
-    return 0.0
-
-
 # 借料单状态（mcs_repairmaterialorder.mcs_orderstatus / mcs_shipmentstatus）→ 给工程师看的英文
 BORROW_STATUS = {10: "parts request being prepared", 20: "parts request waiting for approval", 30: "parts request approved",
                  40: "parts request rejected, please contact the office", 50: "parts request confirmed", 60: "parts request cancelled"}
@@ -172,7 +148,7 @@ def parts_note_text(order_no: str, parts: list[dict], borrows: dict[str, dict]) 
             if b.get("status_code") in (30, 50):
                 shipped = p.get("shipped_qty")
                 if shipped:
-                    status = f"shipped {format(float(shipped), 'g')}"
+                    status = f"shipped {format(float(shipped), 'g')}, please enter the quantity used under Parts"
                 elif b.get("sap_number"):
                     status = "approved, sent to warehouse"
             ref = f"request {b['code']}" if b.get("code") else ""
@@ -481,8 +457,8 @@ class WpSync:
             self._set_link(rid, last_action_id=aid, retries=0, error="", state="open", d365_status=cur)
             link["last_action_id"] = aid
         detail = self.wp.job(link["wp_job_id"]) or {}
-        # 配件：WorkPal 工单上的配件 → D365 服务配件（待申请）；要在现场完工之前加（完工后 D365 不让加）
-        self._sync_parts(link, detail, cur)
+        # 配件：D365 发了货的配件列到 WorkPal 工单 Parts，工程师填实际用量（Quantity）
+        d_parts, borrows = self._sync_parts(link, detail)
         # WorkPal 里工程师点了完成 → D365 现场完工
         if cur < F.ONSITE_DONE:
             job = detail.get("job") or {}
@@ -495,7 +471,10 @@ class WpSync:
                     raise
                 except Exception as e:  # noqa: BLE001
                     return steps + self._fail(link, tr('现场完工写入 D365 失败：{{e}}', e=e))
-        self._parts_note(link)
+                # 完工了：工程师在 WorkPal 填的实际用量 → D365 消耗数量
+                self._write_consumption(link, detail)
+        if d_parts is not None:
+            self._parts_note(link, d_parts, borrows)
         o2 = self.ops.order(rid) if steps else o
         cur = int(o2.get("mcs_orderstatus") or cur)
         self._set_link(rid, d365_status=cur, d365_status_name=F.FieldOps.status_name(o2),
@@ -604,62 +583,81 @@ class WpSync:
             self._warned.add(key)
             self.log(level, link["order_no"], msg)
 
-    def _sync_parts(self, link: dict, detail: dict, cur: int):
-        """WorkPal 工单上的配件（谁加的都算）→ D365 这单的服务配件，停在「待申请」，借料由办公室在工作台申请。
-        每个配件只加一次；物料号在 D365 里查不到的记一笔，改了物料号再试。出错不影响状态同步，下一轮再试。"""
-        rid = link["d365_id"]
-        todo = []
-        for p in self.wp.parts(link["wp_job_id"], detail):
-            code, qty = part_code(p), part_qty(p)
-            row = self.db.one("SELECT state, code FROM wp_parts WHERE prt_id=?", (p["object_id"],))
-            if row and (row["state"] == "added" or row["code"] == code):
-                continue
-            label = (p.get("part_description") or code or p["object_id"]).strip()
-            if not code or qty <= 0:
-                self._warn_once("warn", link, "part-bad:" + p["object_id"],
-                                tr('WorkPal 配件「{{label}}」没有物料号或数量，没加到 D365', label=label))
-                continue
-            todo.append((p, code, qty, label))
-        if not todo:
-            return
-        if cur in F.PARTS_LOCKED:
-            for p, code, qty, label in todo:
-                self._warn_once("warn", link, "part-locked:" + p["object_id"],
-                                tr('WorkPal 配件「{{label}}」没能加到 D365：工单已现场完工或关闭，请在 D365 里处理', label=label))
-            return
+    def _sync_parts(self, link: dict, detail: dict):
+        """D365 这单已发货的服务配件 → WorkPal 工单 Parts（Part Code、名称，Required = 确认数量，Quantity = 0 等工程师填）。
+        每个只列一次。WorkPal 上不是从 D365 列过去的配件行（工程师或办公室自己加的）不写 D365，提醒办公室处理。
+        返回 D365 的（配件, 借料单），给进度备注用；查不到时返回 (None, None)。"""
+        rid, job_id = link["d365_id"], link["wp_job_id"]
         try:
-            found = self.ops.find_parts([c for _, c, _, _ in todo])
+            d_parts, borrows = self.ops.parts_and_borrows(rid)
         except NeedLogin:
             raise
-        except Exception as e:  # noqa: BLE001
-            self._warn_once("error", link, f"part-find:{rid}:{e}", tr('查 D365 物料失败：{{e}}', e=e))
-            return
-        for p, code, qty, label in todo:
-            part = found.get(code.upper())
-            if not part:
-                self.db.x("INSERT OR REPLACE INTO wp_parts(prt_id, d365_id, code, qty, state) VALUES(?,?,?,?,'missing')",
-                          (p["object_id"], rid, code, qty))
-                self.log("warn", link["order_no"], tr('WorkPal 配件「{{label}}」的物料号 {{code}} 在 D365 里没找到，没加；请改成正确的物料号或在工作台手动添加',
-                                                      label=label, code=code))
+        except Exception as e:  # noqa: BLE001 - 下一轮再试
+            self._warn_once("warn", link, f"parts:{rid}:{e}", tr('查 D365 配件失败：{{e}}', e=e))
+            return None, None
+        lines = {r["sp_id"]: r for r in self.db.q("SELECT * FROM wp_part_lines WHERE d365_id=?", (rid,))}
+        wp_rows = self.wp.parts(job_id, detail)
+        for p in d_parts:
+            shipped = float(p.get("shipped_qty") or 0)
+            if p["id"] in lines or shipped <= 0 or p.get("writeoff_doc") or p.get("return_order"):
                 continue
+            qty = float(p.get("confirm_qty") or 0) or shipped
             try:
-                line = self.ops.add_part(rid, part, qty)
+                prt = self.wp.add_part(job_id, p["part_no"], p["name"], qty)
+                if not prt:  # 返回里没有编号：重新读一遍，按物料号找还没对应上的那一行
+                    taken = {r["prt_id"] for r in lines.values()}
+                    prt = next((w["object_id"] for w in reversed(self.wp.parts(job_id))
+                                if (w.get("part_code") or "") == p["part_no"] and w["object_id"] not in taken), "")
             except NeedLogin:
                 raise
-            except Exception as e:  # noqa: BLE001 - 下一轮再试，同样的错只记一次
-                self._warn_once("error", link, f"part-add:{p['object_id']}:{e}",
-                                tr('WorkPal 配件「{{label}}」加到 D365 失败：{{e}}', label=label, e=e))
+            except Exception as e:  # noqa: BLE001
+                self._warn_once("warn", link, f"part-add:{p['id']}:{e}",
+                                tr('配件 {{no}} 列到 WorkPal 失败：{{e}}', no=p["part_no"], e=e))
                 continue
-            self.db.x("INSERT OR REPLACE INTO wp_parts(prt_id, d365_id, code, qty, state, line) VALUES(?,?,?,?,'added',?)",
-                      (p["object_id"], rid, part["no"], qty, line))
-            self.log("ok", link["order_no"], tr('配件 {{no}} {{name}} × {{qty}} 已加到 D365（待申请），请在工作台申请借料',
-                                                no=part["no"], name=part["name"], qty=format(qty, "g")))
+            self.db.x("INSERT OR REPLACE INTO wp_part_lines(sp_id, d365_id, prt_id, code, qty) VALUES(?,?,?,?,?)",
+                      (p["id"], rid, prt, p["part_no"], qty))
+            lines[p["id"]] = {"sp_id": p["id"], "prt_id": prt}
+            self.log("ok", link["order_no"], tr('配件 {{no}} {{name}} × {{qty}} 已列到 WorkPal 工单 Parts，等工程师填实际用量',
+                                                no=p["part_no"], name=p["name"], qty=format(qty, "g")))
+        ours = {r["prt_id"] for r in lines.values()}
+        for w in wp_rows:
+            if w["object_id"] not in ours:
+                label = " ".join(x for x in ((w.get("part_code") or "").strip(), (w.get("part_description") or "").strip()) if x)
+                self._warn_once("warn", link, "part-extra:" + w["object_id"],
+                                tr('WorkPal 工单上有配件「{{label}}」不是 D365 发货的配件，没写进 D365，请办公室处理', label=label or w["object_id"]))
+        return d_parts, borrows
 
-    def _parts_note(self, link: dict):
+    def _write_consumption(self, link: dict, detail: dict):
+        """工程师在 WorkPal 配件行填的 Quantity → D365 服务配件的消耗数量（不超过列过去的数量）。完工时写一次。"""
+        rid = link["d365_id"]
+        used_by_prt = {w["object_id"]: w for w in self.wp.parts(link["wp_job_id"], detail)}
+        for r in self.db.q("SELECT * FROM wp_part_lines WHERE d365_id=? AND used IS NULL", (rid,)):
+            w = used_by_prt.get(r["prt_id"]) or {}
+            try:
+                used = float(w.get("part_quantity") or 0)
+            except ValueError:
+                used = 0.0
+            if used > (r["qty"] or 0):
+                self.log("warn", link["order_no"], tr('配件 {{code}} 填的用量 {{used}} 超过发货数量 {{qty}}，按 {{qty}} 记',
+                                                      code=r["code"], used=format(used, "g"), qty=format(r["qty"] or 0, "g")))
+                used = r["qty"] or 0
+            try:
+                self.ops.set_consumption(r["sp_id"], used)
+            except NeedLogin:
+                raise
+            except Exception as e:  # noqa: BLE001 - 完工后这单不再同步，请人工补
+                self.log("error", link["order_no"], tr('配件 {{code}} 的消耗数量没能写进 D365：{{e}}，请在工作台手动填', code=r["code"], e=e))
+                continue
+            self.db.x("UPDATE wp_part_lines SET used=? WHERE sp_id=?", (used, r["sp_id"]))
+            if used == 0:
+                self.log("warn", link["order_no"], tr('工程师没填配件 {{code}} 的实际用量，D365 消耗记为 0（全部待归还），请办公室核对', code=r["code"]))
+            else:
+                self.log("ok", link["order_no"], tr('配件 {{code}} 消耗 {{used}} 已写入 D365', code=r["code"], used=format(used, "g")))
+
+    def _parts_note(self, link: dict, parts: list[dict], borrows: dict):
         """D365 这单的配件和借料进度 → WorkPal 工单备注（英文，工程师在手机上看）。和上次写的一样就不再写。"""
         rid = link["d365_id"]
         try:
-            parts, borrows = self.ops.parts_and_borrows(rid)
             text = parts_note_text(link["order_no"], parts, borrows)
             last = self.db.one("SELECT text FROM wp_part_notes WHERE d365_id=?", (rid,))
             if not text or (last and last["text"] == text):

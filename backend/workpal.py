@@ -16,7 +16,8 @@
   {app-网页}/jobs/{id}              工单详情（job.completion_timestamp 不是 0 = 已完成）
   {app-网页}/notes/{id}             一条备注（note 是内容）
   post /notes                      加备注（note、type、note_timestamp、note_type_id、parent_id = JOB-…，同 pages/note-edit）
-  {app-网页}/jobs/{id} 的 parts     工单上的配件（part_code、part_description、part_quantity / part_quantity_required）
+  {app-网页}/jobs/{id} 的 parts     工单上的配件（part_code、part_description、part_quantity 用了 / part_quantity_required 需要）
+  post /parts                      加配件行（同 pages/part-edit：part_code、part_quantity_required、part_quantity、parent_id = JOB-…）
   {api-网页}/v2/contract-groups、/v2/clients（POST 建客户，表单格式）
 """
 from __future__ import annotations
@@ -234,6 +235,16 @@ class WorkPal:
         part_quantity_required（需要）、meta_user（谁加的）。删掉的不算。"""
         rows = (job if job is not None else self.job(job_id) or {}).get("parts") or []
         return [p for p in rows if not p.get("delete_id")]
+
+    def add_part(self, job_id: str, code: str, description: str, required: float, used: float = 0) -> str:
+        """给工单加一行配件（同网页「Add Part」：POST /parts）。返回 PRT-…（返回里没有时为空）。"""
+        now = wp_time(uk_local(datetime.now(timezone.utc)))
+        r = self.post("/parts", {
+            "part_code": code, "part_description": description, "part_price": "", "part_quantity_required": format(required, "g"),
+            "part_quantity": format(used, "g"), "date_used": now, "entry_date": now, "part_unit": "EA", "part_category_id": "",
+            "part_code_id": "", "part_code_category_name": "", "job_id": job_id, "part_cost": "", "parent_id": job_id,
+            "related_id": "", "vat_rate_id": "", "nomin_code_id": ""})
+        return (r.get("object_id") or "") if isinstance(r, dict) else ""
 
     def note_type_id(self, job_id: str, title: str = "General") -> str:
         """备注类型的 id（同网页新建备注时的下拉框）；没有这个名字就用第一个。"""
