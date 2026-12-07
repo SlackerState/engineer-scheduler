@@ -65,7 +65,8 @@
 - **Excel**：导入原 xlsm（人员、排班、派单记录、订单清单，可重复导入，已有记录会跳过）；导出为 xlsx。
 
 - **WorkPal 同步**（试点：工程师只用 WorkPal）：D365 派给试点工程师（设置里填名字，如 `Lee Ryan`）的新单，软件自动在 WorkPal 建单（Client Reference = D365 订单号；客户按 SAP 编号 / 客户名对应，对不上的新建到「Direct Customer」并在日志里提示；现场按邮编 / 地址对应，没有就新建）并指派给工程师；召请（维修）→ VOR，保养 → Routine Maintenance，开机 / 交机 → Machine PDI。工程师在 WorkPal 里的操作按顺序写进 D365，做法照 D365 表单上的按钮：接收 → 接收；开始出发 → 出发；停止出发 / 开始作业 → 到达（暂停维修中则恢复维修）；暂停 → 暂停维修（原因在设置里选）；备注 → 处理进度（标题含 Hours 的备注记下当前工作小时）；完成 → 现场完工。写完把节点时间改成工程师在 WorkPal 操作的实际时间、状态变更记录的操作人改成工程师。只同步启用之后派工的单；D365 里取消或改派，WorkPal 跟着取消指派 / 改派。某一步写不进 D365 时停在这一步、下次再试，连续 5 次失败标「出错暂停」，处理后点「重试」。电脑关着时没同步的操作，下次运行时按顺序补上。
-  - **放在服务器上一直运行**（Windows）：「WorkPal 同步」页打开「关掉窗口后继续在后台运行」和「Windows 登录后自动在后台启动」（写当前用户的启动项，命令 `工单工作台.exe --background`，不开窗口）。之后再双击软件只会开一个窗口连到已在运行的程序（数据目录的 `instance.json` 记着端口），不会起第二个；要退出点「退出程序」。启动项要 Windows 用户登录后才运行：远程桌面用完请「断开」而不是「注销」，或给服务器设自动登录。D365、WorkPal 都要在这台服务器上的软件里登录一次；WorkPal 登录自动续期，D365 彻底过期时页面上会提示重新登录。
+  - **放在 Linux 服务器上**（推荐）：服务器上只跑精简的同步服务端 `wpservice.py`（只要 httpx、truststore、msal，不用浏览器，内存约 50 MB），用 `tools/server.sh deploy` 装上（服务器地址和密钥写在不提交的 `tools/server.local.env`），systemd 常驻、开机自启、出错自动重启。服务端只监听服务器本机，不对外开端口；工作台「WorkPal 同步」页填上服务器的 SSH 地址和密钥文件后，经 SSH 隧道查看同步状态和日志、立即同步、重试、改同步设置。D365 在页面上点「登录 D365」：页面显示一个代码，在浏览器打开 https://login.microsoft.com/device 输入、用公司账号登录（微软官方 MSAL 设备代码登录，之后自己续期）；WorkPal 点「登录 WorkPal」在本机弹窗登录，登录后 token 交给服务器、本机不留。`tools/server.sh status` / `logs` 看状态和日志。
+  - **放在常开的 Windows 电脑上**：「WorkPal 同步」页打开「关掉窗口后继续在后台运行」和「Windows 登录后自动在后台启动」（写当前用户的启动项，命令 `工单工作台.exe --background`，不开窗口）。之后再双击软件只会开一个窗口连到已在运行的程序（数据目录的 `instance.json` 记着端口），不会起第二个；要退出点「退出程序」。启动项要 Windows 用户登录后才运行：远程桌面用完请「断开」而不是「注销」，或给服务器设自动登录。D365、WorkPal 都要在这台服务器上的软件里登录一次；WorkPal 登录自动续期，D365 彻底过期时页面上会提示重新登录。
 
 ## 第一次使用
 
@@ -159,6 +160,10 @@ backend/workpal.py    WorkPal 接口：登录 / 续期、工单、操作记录�
 backend/fieldops.py   替工程师推进 D365 服务订单状态（接收、出发、到达、暂停 / 恢复维修、现场完工），改实际时间和操作人
 backend/wpsync.py     WorkPal 同步：D365 新单 → WorkPal 建单，WorkPal 操作记录 → D365
 backend/autostart.py  Windows 登录后自动在后台启动（当前用户启动项）
+backend/wpservice.py  服务器上的 WorkPal 同步服务端（入口 wpservice.py，依赖 requirements-server.txt）
+backend/d365token.py  不用浏览器访问 D365：MSAL 设备代码登录拿令牌
+backend/remote.py     工作台经 SSH 隧道调服务器上的同步服务端
+tools/server.sh       把同步服务端装到 Linux 服务器（deploy / status / logs）
 backend/version.py    版本号（发版时由 CI 按标签写入）
 backend/api.py        界面调用的接口
 backend/i18n.py       界面语言：后台提示的翻译 tr()

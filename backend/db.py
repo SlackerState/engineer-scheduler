@@ -68,6 +68,8 @@ DEFAULT_SETTINGS = {
     "wp_pause_reason": 10,          # WorkPal 暂停 → D365 暂停维修原因：10 等待配件（三一供应）
     "wp_new_client_group": "Direct Customer",  # WorkPal 里对不上的客户，新建到这个客户分组
     "wp_url": "https://sanygroup.workpal.cloud",
+    "wp_server": "",                # 同步放在服务器上时：SSH 地址（如 ubuntu@1.2.3.4），工作台经 SSH 隧道查看和操作；留空 = 在本机同步
+    "wp_server_key": "",            # SSH 密钥文件路径
     # 常驻（放在服务器上一直运行）
     "keep_running": False,          # 关掉窗口后程序继续在后台运行
     "autostart": False,             # Windows 登录后自动在后台启动

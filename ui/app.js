@@ -2200,32 +2200,65 @@ async function loginSite(key) {
 const WP_STATE = {open: '同步中', done: '已完工', cancelled: '已取消', handed_off: '已停止', error: '出错暂停'};
 let wpTimer;
 
-async function loadWp() {
+async function loadWp(checkAccounts = true) {
   const st = await safe(() => api('wp_state'));
   if (!st) return;
-  renderWp(st);
-  const f = $('#wp-form'), set = (await api('bootstrap')).settings;
-  if (!f.dataset.filled) {
-    for (const el of f.elements) {
-      if (!el.name || !(el.name in set)) continue;
-      if (el.type === 'checkbox') el.checked = !!set[el.name]; else el.value = set[el.name];
-    }
+  const f = $('#wp-form');
+  if (!f.dataset.filled) {  // 本机的设置（服务器地址、常驻）
+    const set = (await api('bootstrap')).settings;
+    for (const el of $$('[data-local]', f)) el.type === 'checkbox' ? (el.checked = !!set[el.name]) : (el.value = set[el.name] || '');
     $('#wp-autostart').hidden = !set.autostart_supported;
     f.dataset.filled = '1';
   }
+  if (st.settings && f.dataset.syncFrom !== (st.remote || 'local')) fillWpSync(st.settings, st.remote || 'local');
+  renderWp(st);
+  if (checkAccounts && !st.remote_error) checkWp();
   clearTimeout(wpTimer);
-  wpTimer = setTimeout(() => S.view === 'wp' && loadWp(), st.running ? 2000 : 15000);
+  const waiting = st.d365_login && st.d365_login.state === 'waiting';
+  wpTimer = setTimeout(() => S.view === 'wp' && loadWp(waiting), st.running || waiting ? 2500 : 15000);
+}
+
+function fillWpSync(set, from) {
+  const f = $('#wp-form');
+  for (const el of f.elements) {
+    if (!el.name || el.hasAttribute('data-local') || !(el.name in set)) continue;
+    if (el.type === 'checkbox') el.checked = !!set[el.name]; else el.value = set[el.name] ?? '';
+  }
+  f.dataset.syncFrom = from;
+}
+
+// D365 / WorkPal 能不能用（连着服务器时是服务器上的）
+async function checkWp() {
+  const r = await api('wp_check').catch(() => null);
+  S.wpCheck = r;
+  if (S.wpState) renderWhere(S.wpState);
+}
+
+function renderWhere(st) {
+  const el = $('#wp-where'), c = S.wpCheck || {};
+  if (st.remote_error) {
+    el.innerHTML = `<div class="check warn-box">${esc(t('连不上服务器 {{target}}：{{err}}', {target: st.remote, err: st.remote_error}))}</div>`;
+    return;
+  }
+  const mark = x => !x ? `<span class="pill">${t('未检查')}</span>` : x.ok ? `<span class="pill ok">${t('已登录')}</span>`
+    : x.ok === false ? `<span class="pill bad">${t('未登录')}</span>` : `<span class="pill" title="${esc(x.message || '')}">${t('没查到')}</span>`;
+  const flow = st.d365_login || {};
+  el.innerHTML = `<div class="row"><b>${st.remote ? esc(t('在服务器 {{target}} 上同步', {target: st.remote})) : esc(t('在这台电脑上同步'))}</b>
+      ${st.remote ? `<span class="muted small">${esc(t('服务端 v{{v}} · {{time}} 启动', {v: st.version, time: (st.started || '').slice(5, 16)}))}</span>` : ''}</div>
+    <div class="row"><span>D365</span>${mark(c.d365)}<button data-wp-login="d365">${esc(t('登录 {{what}}', {what: 'D365'}))}</button>
+      <span style="margin-left:16px">WorkPal</span>${mark(c.wp)}<button data-wp-login="wp">${esc(t('登录 {{what}}', {what: 'WorkPal'}))}</button></div>
+    ${flow.state === 'waiting' && flow.message ? `<div class="check warn-box">${esc(flow.message)}</div>` : ''}
+    ${flow.state === 'failed' ? `<div class="check warn-box">${esc(t('D365 登录失败：{{e}}', {e: flow.message}))}</div>` : ''}
+    ${st.need_login ? `<div class="check warn-box">${esc(t('{{system}} 未登录或登录已过期，同步暂停，请点上面的登录。', {system: st.need_login}))}</div>` : ''}`;
 }
 
 function renderWp(st) {
-  const errors = st.links.filter(x => x.state === 'error').length;
+  S.wpState = st;
+  const errors = (st.links || []).filter(x => x.state === 'error').length;
   $('#wp-badge').hidden = !errors; $('#wp-badge').textContent = errors;
-  $('#wp-run').disabled = st.running;
+  $('#wp-run').disabled = !!st.running || !!st.remote_error;
   $('#wp-msg').textContent = st.running ? t('同步中…') : (st.last_run ? st.last_run.slice(5, 16) + ' ' : '') + (st.message || '');
-  const box = $('#wp-login');
-  if (st.need_login === 'WorkPal') loginPrompt(box, 'WorkPal', 'wp_login', t('WorkPal 账号密码'), () => { api('wp_run_now').catch(() => 0); loadWp(); });
-  else if (st.need_login === 'D365') box.innerHTML = `<div class="check warn-box">${esc(t('D365 未登录或登录已过期，WorkPal 同步暂停。请到「设置 → 系统登录」登录 D365。'))}</div>`;
-  else box.innerHTML = '';
+  renderWhere(st);
   $('#wp-table').innerHTML = st.links.length ? `<thead><tr><th>${t('D365 订单号')}</th><th>${t('WorkPal 工单')}</th><th>${t('工程师')}</th>
     <th>${t('客户')}</th><th>${t('D365 状态')}</th><th>${t('同步')}</th><th>${t('更新时间')}</th><th></th></tr></thead><tbody>` + st.links.map(x => `
     <tr><td class="mono nowrap">${esc(x.order_no)}</td><td class="mono nowrap">${esc(x.wp_job_ref || '')}</td>
@@ -2241,6 +2274,20 @@ function renderWp(st) {
     l.order_no ? `<b>${esc(l.order_no)}</b> ` : ''}${esc(l.msg)}</div>`).join('') || esc(t('（暂无）'));
 }
 
+async function wpLogin(which) {
+  if (which === 'wp') {
+    toast(t('请在弹出的窗口里登录 {{what}}…', {what: 'WorkPal'}));
+    const r = await safe(() => api('wp_login'));
+    if (r && r.logged_in) toast(t('{{what}} 已登录', {what: 'WorkPal'}));
+  } else if (S.wpState && S.wpState.remote) {
+    await safe(() => api('wp_d365_login'));  // 服务器上的设备代码登录：代码显示在页面上
+  } else {
+    await safe(() => api('login_d365'));
+    toast(t('已弹出登录窗口，登录成功后会自动关闭并开始同步。'));
+  }
+  loadWp();
+}
+
 async function saveWp(e) {
   e.preventDefault();
   const data = {};
@@ -2248,7 +2295,12 @@ async function saveWp(e) {
     if (!el.name || (el.closest('[hidden]'))) continue;
     data[el.name] = el.type === 'checkbox' ? el.checked : (el.type === 'number' || el.name === 'wp_pause_reason') ? Number(el.value) : el.value.trim();
   }
-  await safe(async () => { S.boot.settings = await api('save_settings', data); toast(t('设置已保存')); loadWp(); });
+  const st = await safe(() => api('wp_save_settings', data));
+  if (!st) return;
+  toast(t('设置已保存'));
+  S.wpCheck = null;
+  if (st.settings) fillWpSync(st.settings, st.remote || 'local');
+  loadWp();
 }
 
 async function wpAction(e) {
@@ -2412,6 +2464,7 @@ async function init() {
   $('#wp-open').onclick = () => api('open_url', (S.boot && S.boot.settings.wp_url) || 'https://sanygroup.workpal.cloud');
   $('#wp-form').onsubmit = saveWp;
   $('#wp-table').onclick = wpAction;
+  $('#wp-where').onclick = e => { const b = e.target.closest('[data-wp-login]'); if (b) wpLogin(b.dataset.wpLogin); };
   $('#wp-quit').onclick = () => confirm(t('退出后不再同步 WorkPal，直到再次打开软件。确定退出？')) && api('quit_app').then(() => window.close());
   $('#q-open').onclick = () => api('open_url', 'https://bop-gsc.sanyglobal.com/dispath-center/scheduling-overview');
   $('#q-nodes').onclick = e => {

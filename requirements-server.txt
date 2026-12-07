@@ -1,0 +1,4 @@
+# 服务器上的 WorkPal 同步服务端（wpservice.py）只要这些，不用浏览器和界面库
+httpx>=0.28
+truststore>=0.10
+msal>=1.31

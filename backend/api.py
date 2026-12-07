@@ -25,6 +25,7 @@ from .udesk import SOURCE_CHANNELS, Udesk
 from .updater import Updater
 from .workpal import WorkPal
 from .wpsync import WpSync
+from .remote import Remote
 from . import autostart
 from .version import __version__
 
@@ -57,6 +58,7 @@ class Api:
         self._sync = Syncer(self._db, self._d365)
         self._wp = WorkPal(self._browser, self._db.settings, self._db.set_raw_setting)
         self._wpsync = WpSync(self._db, self._d365, self._wp)
+        self._remote = Remote(self._db.settings)
         self._updater = Updater(self._db.settings)
         self._updater.cleanup_old()
         self._update_result = self._updater.pop_result()  # 上次在线更新的结果，界面提示一次
@@ -387,32 +389,88 @@ class Api:
             raise RuntimeError(str(e)) from e
 
     # ---------- WorkPal 同步 ----------
+    # 设置里填了服务器（wp_server）时，同步在服务器上的同步服务端运行，这里经 SSH 隧道查看和操作它；没填就在本机同步。
+    WP_SYNC_KEYS = ("wp_enabled", "wp_engineers", "wp_interval_sec", "wp_pause_reason", "wp_new_client_group")
+    WP_TOKEN_KEYS = ("wp_token", "wp_refresh_token", "wp_token_expires")
+
     def wp_login(self):
-        """弹出浏览器窗口让用户登录 WorkPal，登录后窗口自动关闭，之后 token 自动续期。"""
+        """弹出浏览器窗口让用户登录 WorkPal，登录后窗口自动关闭，之后 token 自动续期。
+        连着服务器时，登录后把 token 交给服务器，本机不留（两边都续期会把对方顶掉）。"""
         try:
             r = self._wp.login()
         except NeedLogin as e:
             raise RuntimeError(str(e)) from e
-        self._wpsync.state["need_login"] = ""
+        if self._remote.configured():
+            s = self._db.settings()
+            r = self._remote.call("set_wp_tokens", {k: s.get(k) for k in self.WP_TOKEN_KEYS})
+            with self._db.lock:
+                self._db.conn.execute(f"DELETE FROM settings WHERE key IN ({','.join('?' * len(self.WP_TOKEN_KEYS))})",
+                                      self.WP_TOKEN_KEYS)
+                self._db.conn.commit()
+        else:
+            self._wpsync.state["need_login"] = ""
         return r
 
+    def wp_d365_login(self):
+        """服务器上的 D365 登录（设备代码）：返回要在浏览器里输入的代码。"""
+        return self._remote.call("d365_login", timeout=60)
+
     def wp_state(self):
+        if self._remote.configured():
+            try:
+                st = self._remote.call("state")
+            except Exception as e:  # noqa: BLE001 - 连不上服务器：页面上显示原因
+                return {"remote": self._remote.target(), "remote_error": str(e), "links": [], "log": []}
+            st["remote"] = self._remote.target()
+            return st
         st = {k: v for k, v in self._wpsync.state.items() if not k.startswith("_")}
         st["links"] = self._wpsync.links()
         st["log"] = self._wpsync.logs()
+        s = self._db.settings()
+        st["settings"] = {k: s.get(k) for k in self.WP_SYNC_KEYS}
+        st["remote"] = ""
         return st
 
+    def wp_check(self):
+        """D365、WorkPal 能不能用（连着服务器时查服务器上的）。"""
+        if self._remote.configured():
+            return self._remote.call("check")
+        r = self.check_login()
+        return {"d365": {"ok": r["ok"], "message": r.get("message", "")}, "wp": {"ok": self._wp.status()["logged_in"]}}
+
+    def wp_save_settings(self, data):
+        """同步设置存到同步在跑的地方（服务器或本机）；服务器地址、常驻、开机启动存本机。"""
+        data = dict(data or {})
+        sync = {k: data.pop(k) for k in self.WP_SYNC_KEYS if k in data}
+        local = {k: v for k, v in data.items() if k in ("wp_server", "wp_server_key", "keep_running", "autostart")}
+        if local:
+            self.save_settings(local)
+        if sync:
+            if self._remote.configured():
+                self._remote.call("save_settings", sync)
+            else:
+                self.save_settings(sync)
+        return self.wp_state()
+
     def wp_run_now(self):
+        if self._remote.configured():
+            return self._remote.call("run_now")
         if not self._db.settings().get("wp_enabled"):
             raise RuntimeError(tr('先在下面打开「启用 WorkPal 同步」'))
         return {"started": self._wpsync.start()}
 
     def wp_retry(self, d365_id):
-        self._wpsync.retry(d365_id)
+        if self._remote.configured():
+            self._remote.call("retry", d365_id)
+        else:
+            self._wpsync.retry(d365_id)
         return self.wp_state()
 
     def wp_stop_link(self, d365_id):
-        self._wpsync.stop_link(d365_id)
+        if self._remote.configured():
+            self._remote.call("stop_link", d365_id)
+        else:
+            self._wpsync.stop_link(d365_id)
         return self.wp_state()
 
     def quit_app(self):
@@ -683,8 +741,8 @@ class Api:
                 s = self._gsc.status()
                 return {"ok": s["logged_in"], "message": tr('已登录') if s["logged_in"] else tr('未登录或登录已过期')}
             if site == "wp":
-                s = self._wp.status()
-                return {"ok": s["logged_in"], "message": tr('已登录') if s["logged_in"] else tr('未登录或登录已过期')}
+                ok = self._remote.call("check")["wp"]["ok"] if self._remote.configured() else self._wp.status()["logged_in"]
+                return {"ok": ok, "message": tr('已登录') if ok else tr('未登录或登录已过期')}
             if site == "iwms":
                 s = self._iwms.status()
                 return {"ok": s["logged_in"], "message": tr('已登录') if s["logged_in"]
@@ -887,6 +945,7 @@ class Api:
         webbrowser.open(app_dir().as_uri())
 
     def shutdown(self):
+        self._remote.close()
         self._browser.shutdown()
 
 

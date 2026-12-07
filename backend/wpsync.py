@@ -91,10 +91,13 @@ class WpSync:
         self._cache: dict = {}
         self._pilots: list[dict] = []
         self._warned: set = set()
+        self.echo = None  # 服务器上的同步服务把日志也打到标准输出（systemd 日志）
         threading.Thread(target=self._loop, name="wp-sync", daemon=True).start()
 
     # ---------- 日志 ----------
     def log(self, level: str, order_no: str, msg: str):
+        if self.echo:
+            self.echo(f"[{level}] {order_no + ' ' if order_no else ''}{msg}")
         self.db.x("INSERT INTO wp_log(level, order_no, msg) VALUES(?,?,?)", (level, order_no or "", msg))
         if level in ("warn", "error"):
             self.db.x(f"DELETE FROM wp_log WHERE id <= (SELECT MAX(id) FROM wp_log) - {LOG_KEEP}")
@@ -115,7 +118,7 @@ class WpSync:
         while True:
             time.sleep(10)
             s = self.db.settings()
-            if not s.get("wp_enabled") or self.state["running"]:
+            if not s.get("wp_enabled") or s.get("wp_server") or self.state["running"]:  # 同步在服务器上跑时本机不跑
                 continue
             last = self.state["last_run"]
             gap = max(30, int(s.get("wp_interval_sec") or 60))
