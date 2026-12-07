@@ -165,7 +165,7 @@ class Pull(unittest.TestCase):
         self.ops.borrows = {"M1": {"code": "JL001", "status_code": 30, "sap_number": "4900012"}}
         self.sync._pull(self.link())
         self.assertEqual(len(self.sync.wp.notes), 2)
-        self.assertIn("approved, sent to warehouse (JL001, ERP 4900012)", self.sync.wp.notes[1])
+        self.assertIn("approved, sent to warehouse (request JL001, ERP 4900012)", self.sync.wp.notes[1])
 
     def test_catches_up_only_new_actions(self):
         self.sync.wp = FakeWp([act(2, 69)])

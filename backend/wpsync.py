@@ -162,7 +162,7 @@ def parts_note_text(order_no: str, parts: list[dict], borrows: dict[str, dict]) 
                     status = f"shipped {format(float(shipped), 'g')}"
                 elif b.get("sap_number"):
                     status = "approved, sent to warehouse"
-            ref = b.get("code") or ""
+            ref = f"request {b['code']}" if b.get("code") else ""
             if b.get("sap_number"):
                 ref += f", ERP {b['sap_number']}"
             status += f" ({ref})" if ref else ""
