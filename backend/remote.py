@@ -2,26 +2,55 @@
 
 服务端只监听服务器本机 127.0.0.1:8766，不对外开端口；这里起一个 ssh -N -L 本机端口:127.0.0.1:8766 的隧道
 （Mac、Windows 10 以上都自带 ssh），用设置里的服务器地址（如 ubuntu@1.2.3.4）和密钥文件。
+Windows 上的 ssh 不肯用别的用户也能读的私钥（桌面等目录常继承别人的权限，只报 Permission denied (publickey)），
+所以先把密钥复制到软件数据目录、换成 LF 换行，并把权限收紧到只有当前用户能读。
 """
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import sys
+from pathlib import Path
 import threading
 import time
 
 import httpx
 
 from .i18n import tr
+from .db import app_dir
 
 REMOTE_PORT = 8766
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def private_key_copy(src: str, dest_dir: Path | None = None) -> str:
+    """Windows：把密钥复制成只有当前用户能读的文件（内容没变就不重写），返回给 ssh 用的路径。其他系统原样返回。"""
+    if sys.platform != "win32":
+        return src
+    data = Path(src).read_bytes().replace(b"\r\n", b"\n")
+    if not data.endswith(b"\n"):
+        data += b"\n"
+    dest = (dest_dir or app_dir()) / "ssh-key"
+    if dest.exists() and dest.read_bytes() == data:
+        return str(dest)
+    if dest.exists():  # 旧文件是只读的，先放开再覆盖
+        subprocess.run(["icacls", str(dest), "/reset"], capture_output=True, creationflags=_NO_WINDOW)
+        dest.chmod(0o666)
+        dest.unlink()
+    dest.write_bytes(data)
+    user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip("\\")
+    r = subprocess.run(["icacls", str(dest), "/inheritance:r", "/grant:r", f"{user}:F"], capture_output=True,
+                       creationflags=_NO_WINDOW)
+    if r.returncode:
+        raise RuntimeError(tr('改密钥文件权限失败：{{err}}', err=(r.stdout + r.stderr).decode("utf-8", "replace").strip()[:300]))
+    return str(dest)
 
 
 class Remote:
@@ -50,19 +79,20 @@ class Remote:
                    "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15",
                    "-L", f"{port}:127.0.0.1:{REMOTE_PORT}"]
             if key[1]:
-                cmd += ["-i", key[1]]
+                if not Path(key[1]).is_file():
+                    raise RuntimeError(tr('找不到密钥文件：{{path}}', path=key[1]))
+                cmd += ["-i", private_key_copy(key[1]), "-o", "IdentitiesOnly=yes"]
             cmd.append(key[0])
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
             try:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                        creationflags=flags)
+                                        creationflags=_NO_WINDOW)
             except FileNotFoundError as e:
                 raise RuntimeError(tr('这台电脑上没有 ssh 命令，连不了服务器')) from e
             deadline = time.time() + 20
             while time.time() < deadline:
                 if proc.poll() is not None:
-                    err = (proc.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()
-                    raise RuntimeError(tr('连不上服务器 {{target}}：{{err}}', target=key[0], err=err[-1] if err else proc.returncode))
+                    err = (proc.stderr.read() or b"").decode("utf-8", "replace").strip()
+                    raise RuntimeError(tr('连不上服务器 {{target}}：{{err}}', target=key[0], err=err[-800:] or proc.returncode))
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=1):
                         break

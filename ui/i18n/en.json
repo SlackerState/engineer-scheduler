@@ -1046,5 +1046,7 @@
   "在这台电脑上同步": "Syncing on this computer",
   "服务端 v{{v}} · {{time}} 启动": "Service v{{v}} · started {{time}}",
   "D365 登录失败：{{e}}": "D365 sign-in failed: {{e}}",
-  "{{system}} 未登录或登录已过期，同步暂停，请点上面的登录。": "{{system}} is not signed in or the sign-in expired; sync is paused. Use the sign-in button above."
+  "{{system}} 未登录或登录已过期，同步暂停，请点上面的登录。": "{{system}} is not signed in or the sign-in expired; sync is paused. Use the sign-in button above.",
+  "改密钥文件权限失败：{{err}}": "Could not restrict the key file permissions: {{err}}",
+  "找不到密钥文件：{{path}}": "Key file not found: {{path}}"
 }

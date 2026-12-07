@@ -1,6 +1,8 @@
 """服务器上的 WorkPal 同步服务端，和工作台经隧道调它（这里不起 ssh，直接连本机端口）。运行：python -m unittest discover tests"""
 import os
 import socket
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -63,6 +65,30 @@ class Service(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+
+class KeyCopy(unittest.TestCase):
+    def test_other_systems_use_key_as_is(self):
+        from backend.remote import private_key_copy
+        if sys.platform != "win32":
+            self.assertEqual(private_key_copy("/x/key.pem"), "/x/key.pem")
+
+    @unittest.skipUnless(sys.platform == "win32", "只有 Windows 的 ssh 查私钥权限")
+    def test_windows_copy_is_accepted_by_ssh(self):
+        from backend.remote import private_key_copy
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "key.pem"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(src)], check=True)
+            src.write_bytes(src.read_bytes().replace(b"\n", b"\r\n"))  # 从别处拷来的常是 CRLF
+            out = Path(d) / "out"
+            out.mkdir()
+            key = private_key_copy(str(src), out)
+            self.assertNotIn(b"\r\n", Path(key).read_bytes())
+            r = subprocess.run(["ssh-keygen", "-y", "-f", key], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(private_key_copy(str(src), out), key)  # 内容没变：不重写
+            src.write_bytes(src.read_bytes() + b"\r\n")
+            self.assertEqual(private_key_copy(str(src), out), key)  # 换了密钥：能覆盖只读的旧文件
 
 
 if __name__ == "__main__":

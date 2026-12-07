@@ -2237,7 +2237,7 @@ async function checkWp() {
 function renderWhere(st) {
   const el = $('#wp-where'), c = S.wpCheck || {};
   if (st.remote_error) {
-    el.innerHTML = `<div class="check warn-box">${esc(t('连不上服务器 {{target}}：{{err}}', {target: st.remote, err: st.remote_error}))}</div>`;
+    el.innerHTML = `<div class="check warn-box" style="white-space:pre-wrap">${esc(st.remote_error)}</div>`;
     return;
   }
   const mark = x => !x ? `<span class="pill">${t('未检查')}</span>` : x.ok ? `<span class="pill ok">${t('已登录')}</span>`
