@@ -80,7 +80,7 @@ jobs:
           done
           if [ -z "$ok" ]; then echo "程序没有启动"; cat smoke.log || true; exit 1; fi
           grep -q '"ok": true' boot.json
-          curl -sf --max-time 5 http://127.0.0.1:8765/ | grep -q 'es-mode'
+          curl -sf --max-time 5 http://127.0.0.1:8765/ > index.out && grep -q 'es-mode' index.out  # 先存下再查：直接管道给 grep -q，grep 提前退出会让 curl 报 23
           echo "打包后的程序启动正常"
 
       - name: 冒烟测试（Windows：网页模式启动打包后的程序）
