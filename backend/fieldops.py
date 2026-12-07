@@ -8,6 +8,10 @@
   暂停维修  PauseRepair：PATCH mcs_orderstatus = 96 + mcs_repairpausereason，另建 mcs_servicepauserecord（mcs_pausetype 20、mcs_pausetime）
   恢复维修  RecoveryRepair：PATCH mcs_orderstatus = 90，暂停记录写 mcs_continuetime
   现场完工  FieldServiceCompleteDo2：调 Service_FieldServiceCompleteApi(OrderId)；之前要求当前工作小时 / 行驶里程 / 方量至少填一项
+  领车      同工程师 App（三一中间件建的用车申请 mcs_servicevehicleapply：直接使用、用途服务单、审批通过、使用中）
+            + 工单表单「领车」按钮（ServiceOrder.FormAction.js：Pick Vehicle 领用记录、工单填服务车、车辆改使用中）
+  还车      工单表单「还车」按钮：ServiceVehicleComplete.html 调 mcs_servicevehiclecompleteapi（用车前 / 后里程），
+            再 handleVehicleReturn：Return Vehicle 退还记录、车辆改空闲
 这些动作由 D365 按服务器时间记节点时间、状态变更记录（mcs_serviceorderstatuschangerecord）的操作人记成当前登录的人。
 WorkPal 同步是事后补写，所以写完再把工单上的节点时间改成工程师在 WorkPal 里实际操作的时间，
 把刚生成的状态变更记录的操作人（mcs_operator，systemuser）改成工程师、变更时间（mcs_changetime）改成实际时间。
@@ -20,6 +24,7 @@ from urllib.parse import quote
 
 from .i18n import tr
 from . import net
+from .browser import NeedLogin
 from .d365 import D365, ENTITY_SET, FV
 
 ACCEPTED, DEPARTED, ARRIVED, PAUSE_REPAIR, ONSITE_DONE = 70, 75, 90, 96, 100
@@ -33,9 +38,15 @@ PAUSE_TYPE = 20
 # 节点 → 工单上记这个节点时间的字段
 TIME_FIELD = {ACCEPTED: "mcs_acceptancedate", DEPARTED: "mcs_setofftime", ARRIVED: "mcs_actualarrivaldate",
               PAUSE_REPAIR: "mcs_pausetime", ONSITE_DONE: "mcs_onsitecompletiondate"}
+# 服务车：车辆状态 mcs_status、用车申请的使用方式 / 用途 / 审批状态 / 单据状态、领还记录类型
+VEHICLE_FREE, VEHICLE_IN_USE, VEHICLE_REPAIR = 10, 20, 30
+USE_DIRECT, PURPOSE_SERVICE_ORDER = 1, 5
+APPLY_APPROVED, APPLY_IN_USE, APPLY_DONE = 3, 4, 6
+RECORD_PICK, RECORD_RETURN = 10, 20
 HOURS_FIELDS = ("mcs_currentoperatinghours", "mcs_currentdrivingmileage", "mcs_currentoperatingvolume")
 
 ORDER_SELECT = ("mcs_serviceorderid,mcs_ordernumber,mcs_orderstatus,mcs_ordertype,mcs_ispassed,mcs_serviceordermode,_mcs_engineer_value,_mcs_customer_value,"
+                "_mcs_servicevehicleid_value,mcs_setofftime,mcs_onsitecompletiondate,"
                 "mcs_equipmentno,mcs_equipmentmodel,mcs_orderdescription,mcs_equipmentlocation,mcs_equipmentcontact1,"
                 "mcs_equipmentcontacttel,mcs_appointmenttime,mcs_dispatchdate,mcs_latitude,mcs_longitude,createdon,"
                 + ",".join(HOURS_FIELDS))
@@ -157,6 +168,84 @@ class FieldOps:
         net.check("D365", r)
         self.d._action("mcs_CommitUploadFile", {"ID": fid, "EntityID": rid, "EntityName": "mcs_serviceorder"})
         return fid
+
+    # ---------- 服务车：领车 / 还车 ----------
+    def vehicle_for(self, user_id: str) -> dict | None:
+        """工程师的服务车：他是车辆负责人的那台；没有就用他最近一次用车申请的车。"""
+        sel = "mcs_servicevehicleid,mcs_name,mcs_status,_mcs_dealerid_value,_mcs_country_value,_mcs_region_value"
+        rows = self.d.get_all(f"mcs_servicevehicles?$select={sel}&$orderby=modifiedon desc&$filter="
+                              + quote(f"statecode eq 0 and _mcs_vehiclemanager_value eq {user_id}"))
+        if not rows:
+            ap = self.d.get_all("mcs_servicevehicleapplies?$select=_mcs_servicevehicleid_value&$orderby=createdon desc&$top=1&$filter="
+                                + quote(f"_mcs_vehicleuser_value eq {user_id} and _mcs_servicevehicleid_value ne null"))
+            if ap:
+                rows = self.d.get_all(f"mcs_servicevehicles?$select={sel}&$filter="
+                                      + quote(f"mcs_servicevehicleid eq {ap[0]['_mcs_servicevehicleid_value']}"))
+        return rows[0] if rows else None
+
+    def vehicle_applies(self, rid: str) -> list[dict]:
+        """这单已有的用车申请（工程师在 App / 网页领过车的）。"""
+        return self.d.get_all("mcs_servicevehicleapplies?$select=mcs_name,mcs_orderstatus&$filter="
+                              + quote(f"_mcs_serviceorder_value eq {rid} and statecode eq 0"))
+
+    def create_vehicle_apply(self, rid: str, o: dict, veh: dict, user_id: str, when: datetime) -> tuple[str, str]:
+        """领车第一步：建用车申请（同 App：直接使用、服务单、审批通过、使用中，开始时间 = 出发时间）。返回（id, 单号）。"""
+        vid = veh["mcs_servicevehicleid"]
+        body = {"mcs_vehicleusagemode": USE_DIRECT, "mcs_vehiclepurpose": PURPOSE_SERVICE_ORDER,
+                "mcs_approvalstatus": APPLY_APPROVED, "mcs_orderstatus": APPLY_IN_USE, "mcs_actualstarttime": iso(when),
+                "mcs_serviceorder@odata.bind": f"/{ENTITY_SET}({rid})", "mcs_servicevehicleid@odata.bind": f"/mcs_servicevehicles({vid})"}
+        if user_id:
+            body["mcs_vehicleuser@odata.bind"] = f"/systemusers({user_id})"
+        if o.get("_mcs_customer_value"):
+            body["mcs_accountid@odata.bind"] = f"/accounts({o['_mcs_customer_value']})"
+        for field, es in (("mcs_dealerid", "mcs_agents"), ("mcs_country", "mcs_countries"), ("mcs_region", "mcs_regions")):
+            if veh.get(f"_{field}_value"):
+                body[f"{field}@odata.bind"] = f"/{es}({veh[f'_{field}_value']})"
+        try:  # 负责人也记成工程师（同 App）；没权限改负责人就算了
+            ap = self._post("mcs_servicevehicleapplies", {**body, "ownerid@odata.bind": f"/systemusers({user_id})"} if user_id else body)
+        except NeedLogin:
+            raise
+        except Exception:  # noqa: BLE001
+            ap = self._post("mcs_servicevehicleapplies", body)
+        return ap["mcs_servicevehicleapplyid"], ap.get("mcs_name") or ""
+
+    def pick_vehicle(self, rid: str, aid: str, vid: str, vname: str, personnel_id: str, when: datetime):
+        """领车第二步，同工单「领车」按钮：Pick Vehicle 领用记录，工单填上服务车，车辆改成使用中。"""
+        self._usage_record(rid, aid, vid, RECORD_PICK, f"Pick Vehicle [{vname}]", personnel_id, when)
+        self._patch(f"{ENTITY_SET}({rid})", {"mcs_servicevehicleid@odata.bind": f"/mcs_servicevehicles({vid})"})
+        self._patch(f"mcs_servicevehicles({vid})", {"mcs_status": VEHICLE_IN_USE, "mcs_serviceorder@odata.bind": f"/{ENTITY_SET}({rid})"})
+
+    def return_vehicle_api(self, rid: str, before: float, after: float):
+        """还车第一步，同工单「还车」按钮的弹窗（ServiceVehicleComplete.html）：填用车前 / 后里程，调 mcs_servicevehiclecompleteapi。"""
+        def num(x: float) -> str:
+            return format(round(float(x or 0), 2), "g")
+        self.d._action("mcs_servicevehiclecompleteapi", {"Data": json.dumps(
+            {"EntityName": "mcs_serviceorder", "EntityId": rid, "Beforemileage": num(before), "Aftermileage": num(after)})})
+
+    def finish_return(self, rid: str, aid: str, vid: str, vname: str, personnel_id: str, before: float, after: float, when: datetime):
+        """还车第二步，补上 D365 没自动做的（同 handleVehicleReturn）：用车申请已完成、结束时间 = 完工时间，
+        Return Vehicle 退还记录（已有就只改时间），车辆还是使用中的改回空闲。"""
+        self._patch(f"mcs_servicevehicleapplies({aid})", {"mcs_orderstatus": APPLY_DONE, "mcs_actualendtime": iso(when),
+                                                         "mcs_beforemileage": float(before or 0), "mcs_aftermileage": float(after or 0)})
+        rec = self.d.get_all("mcs_serviceordervehicleusagerecords?$select=mcs_serviceordervehicleusagerecordid&$top=1&$filter="
+                             + quote(f"_mcs_servicevehicleapply_value eq {aid} and mcs_recordtype eq {RECORD_RETURN}"))
+        if rec:
+            self._patch(f"mcs_serviceordervehicleusagerecords({rec[0]['mcs_serviceordervehicleusagerecordid']})",
+                        {"mcs_recordingtime": iso(when)})
+        else:
+            self._usage_record(rid, aid, vid, RECORD_RETURN, f"Return Vehicle [{vname}]", personnel_id, when)
+        veh = self._get(f"mcs_servicevehicles({vid})?$select=mcs_status")
+        if veh.get("mcs_status") == VEHICLE_IN_USE:
+            self._patch(f"mcs_servicevehicles({vid})", {"mcs_status": VEHICLE_FREE})
+
+    def _usage_record(self, rid: str, aid: str, vid: str, kind: int, name: str, personnel_id: str, when: datetime):
+        body = {"mcs_name": name, "mcs_recordtype": kind, "mcs_recordingtime": iso(when),
+                "mcs_servicevehicle@odata.bind": f"/mcs_servicevehicles({vid})",
+                "mcs_serviceorder@odata.bind": f"/{ENTITY_SET}({rid})",
+                "mcs_servicevehicleapply@odata.bind": f"/mcs_servicevehicleapplies({aid})"}
+        if personnel_id:
+            body["mcs_engineer@odata.bind"] = f"/mcs_personnels({personnel_id})"
+        self._post("mcs_serviceordervehicleusagerecords", body)
 
     # ---------- 配件 ----------
     def set_consumption(self, sp_id: str, qty: float):

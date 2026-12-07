@@ -390,7 +390,7 @@ class Api:
 
     # ---------- WorkPal 同步 ----------
     # 设置里填了服务器（wp_server）时，同步在服务器上的同步服务端运行，这里经 SSH 隧道查看和操作它；没填就在本机同步。
-    WP_SYNC_KEYS = ("wp_enabled", "wp_engineers", "wp_interval_sec", "wp_auto_accept", "wp_pause_reason", "wp_new_client_group")
+    WP_SYNC_KEYS = ("wp_enabled", "wp_engineers", "wp_interval_sec", "wp_auto_accept", "wp_vehicle", "wp_pause_reason", "wp_new_client_group")
     WP_TOKEN_KEYS = ("wp_token", "wp_refresh_token", "wp_token_expires")
 
     def wp_login(self):

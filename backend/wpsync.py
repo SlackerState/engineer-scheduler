@@ -10,6 +10,7 @@ WorkPal → D365：读每单的操作记录（action-log），工程师的接收
 """
 from __future__ import annotations
 
+import json
 import re
 import threading
 from pathlib import Path
@@ -73,6 +74,20 @@ CREATE TABLE IF NOT EXISTS wp_part_notes (
     text TEXT DEFAULT '',
     at TEXT DEFAULT (datetime('now', 'localtime'))
 );
+CREATE TABLE IF NOT EXISTS wp_vehicle (
+    d365_id TEXT PRIMARY KEY,        -- 这单的服务车：出发时领车、完工时还车
+    miles TEXT DEFAULT '',           -- 工程师在 WorkPal 写的 Van Mileage 里程 {备注号: 里程}，按先后
+    apply_id TEXT DEFAULT '',        -- D365 用车申请
+    apply_name TEXT DEFAULT '',
+    vehicle_id TEXT DEFAULT '',
+    vehicle_name TEXT DEFAULT '',
+    picked INTEGER NOT NULL DEFAULT 0,   -- 领用记录 / 工单服务车 / 车辆使用中 已写
+    returned_api INTEGER NOT NULL DEFAULT 0,  -- 已调 D365 还车接口
+    returned_at TEXT DEFAULT '',
+    skip TEXT DEFAULT '',            -- app = 工程师自己在 App / D365 领过车；no-vehicle = 没找到车
+    tries INTEGER NOT NULL DEFAULT 0,
+    error TEXT DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS wp_clients (
     account_id TEXT PRIMARY KEY,
     wp_client_id TEXT NOT NULL,
@@ -98,6 +113,19 @@ HOURS_IN_NOTE = re.compile(r"\b(?:machine\s+)?(?:hours?|hrs?|hour\s*meter|hourme
                            + r"|工作小时\s*[:：]?\s*" + _NUM, re.I)
 RISK_FORM = re.compile(r"added a completed .*risk assessment", re.I)  # WorkPal 的 Dynamic Risk Assessment 表单提交了
 NOTE_TYPE = re.compile(r"(?:added|edited) an? (.+?) note", re.I)  # 操作记录「Lee Ryan added a Van Mileage note.」里的备注类型
+MILEAGE_NOTE = re.compile(r"mileage", re.I)  # WorkPal 的 Van Mileage 备注：车的里程表读数（还车时填用车前 / 后里程）
+
+
+def note_number(text: str) -> float | None:
+    m = re.search(_NUM, text or "")
+    return float(m.group(1).replace(",", "")) if m else None
+
+
+def trip_miles(readings: list[float]) -> tuple[float, float]:
+    """用车前 / 后里程：两条以上 = 第一条和最后一条里程表读数；只有一条 = 本次行驶里程（同 App：用车前 0）；没有 = 0。"""
+    if len(readings) >= 2:
+        return readings[0], readings[-1]
+    return (0.0, readings[0]) if readings else (0.0, 0.0)
 
 
 def note_hours(text: str) -> float | None:
@@ -283,6 +311,14 @@ class WpSync:
                 raise
             except Exception as e:  # noqa: BLE001
                 self.log("error", link["order_no"], tr('同步 WorkPal 操作记录失败：{{e}}', e=e))
+        for link in self.db.q("SELECT l.* FROM wp_links l JOIN wp_vehicle v ON v.d365_id = l.d365_id WHERE l.state='done' "
+                              "AND v.apply_id != '' AND v.returned_at = '' AND v.tries < ?", (MAX_RETRIES,)):
+            try:
+                steps += self._vehicle(link, self.ops.order(link["d365_id"]))
+            except NeedLogin:
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.log("error", link["order_no"], tr('自动还车失败：{{e}}', e=e))
         n_open = self.db.one("SELECT COUNT(*) n FROM wp_links WHERE state='open'")["n"]
         msg = tr('{{time}} 同步完成：同步中 {{n}} 单，新建 {{c}} 单，写入 D365 {{s}} 步', time=datetime.now().strftime("%H:%M"),
                  n=n_open, c=created, s=steps)
@@ -477,6 +513,7 @@ class WpSync:
             self._parts_note(link, d_parts, borrows)
         o2 = self.ops.order(rid) if steps else o
         cur = int(o2.get("mcs_orderstatus") or cur)
+        steps += self._vehicle(link, o2)
         self._set_link(rid, d365_status=cur, d365_status_name=F.FieldOps.status_name(o2),
                        state="done" if cur >= F.ONSITE_DONE else "open", retries=0, error="")
         return steps
@@ -554,6 +591,8 @@ class WpSync:
             hours = note_hours(text)
             if hours is not None:
                 self._set_link(rid, hours=hours)
+            if MILEAGE_NOTE.search(title) and note_number(text) is not None:
+                self._mileage(rid, a["related_id"], note_number(text))
             if text:
                 self.ops.add_progress(rid, f"[WorkPal] {title}: {text}" if title else f"[WorkPal] {text}", when)
                 self.log("ok", no, tr('{{name}} 的备注「{{title}}」已写入 D365 处理进度', name=link["engineer"], title=title or text[:20]))
@@ -576,6 +615,87 @@ class WpSync:
         self.db.x("INSERT OR REPLACE INTO wp_files(doc_id, d365_id, file_id, name) VALUES(?,?,?,?)", (doc_id, link["d365_id"], fid, name))
         self.log("ok", link["order_no"], tr('照片 / 文件「{{name}}」已上传到 D365 工单附件', name=caption or name))
         return 1
+
+    # ---------- 服务车：出发时领车，完工时还车 ----------
+    def _vehicle_row(self, rid: str) -> dict:
+        self.db.x("INSERT OR IGNORE INTO wp_vehicle(d365_id) VALUES(?)", (rid,))
+        return self.db.one("SELECT * FROM wp_vehicle WHERE d365_id=?", (rid,))
+
+    def _vehicle_set(self, rid: str, **kw):
+        self._vehicle_row(rid)
+        self.db.x(f"UPDATE wp_vehicle SET {', '.join(f'{k}=?' for k in kw)} WHERE d365_id=?", (*kw.values(), rid))
+
+    def _mileage(self, rid: str, note_id: str, value: float):
+        """Van Mileage 备注的里程表读数；改过的备注按新数字。"""
+        miles = json.loads(self._vehicle_row(rid)["miles"] or "{}")
+        miles[note_id] = value
+        self._vehicle_set(rid, miles=json.dumps(miles))
+
+    def _vehicle(self, link: dict, o: dict) -> int:
+        """D365 出发了 → 领车（用车申请 + 领用记录 + 车辆使用中）；现场完工了 → 还车（还车接口 + 退还记录 + 车辆空闲）。
+        工程师自己在 App / D365 领过车的单不管。写失败下一轮接着写，失败 5 次停下，提示在 D365 手动处理。"""
+        if not self.db.settings().get("wp_vehicle", True):
+            return 0
+        rid, no = link["d365_id"], link["order_no"]
+        cur = int(o.get("mcs_orderstatus") or 0)
+        if cur < F.DEPARTED or cur == F.CANCELLED:
+            return 0
+        v = self._vehicle_row(rid)
+        if v["skip"] or v["returned_at"] or v["tries"] >= MAX_RETRIES:
+            return 0
+        n = 0
+        try:
+            if not v["apply_id"]:
+                if o.get("_mcs_servicevehicleid_value") or self.ops.vehicle_applies(rid):
+                    self._vehicle_set(rid, skip="app")
+                    self.log("info", no, tr('这单已经在 App / D365 里领过车，不再自动领车、还车'))
+                    return 0
+                veh = self.ops.vehicle_for(link["user_id"])
+                if not veh:
+                    self._vehicle_set(rid, skip="no-vehicle")
+                    self.log("warn", no, tr('D365 里没找到 {{name}} 的服务车（车辆负责人是他的车，或他以前用过的车），没有自动领车', name=link["engineer"]))
+                    return 0
+                when = parse_iso(o.get("mcs_setofftime")) or datetime.now(timezone.utc)
+                aid, aname = self.ops.create_vehicle_apply(rid, o, veh, link["user_id"], when)
+                self._vehicle_set(rid, apply_id=aid, apply_name=aname, vehicle_id=veh["mcs_servicevehicleid"], vehicle_name=veh.get("mcs_name") or "")
+                if veh.get("mcs_status") == F.VEHICLE_IN_USE:
+                    self.log("warn", no, tr('车辆 {{car}} 在 D365 里还是「使用中」（上一单可能没还车），这单照样领车', car=veh.get("mcs_name") or ""))
+                v = self._vehicle_row(rid)
+            if not v["picked"]:
+                when = parse_iso(o.get("mcs_setofftime")) or datetime.now(timezone.utc)
+                self.ops.pick_vehicle(rid, v["apply_id"], v["vehicle_id"], v["vehicle_name"], link["personnel_id"], when)
+                self._vehicle_set(rid, picked=1, tries=0, error="")
+                self.log("ok", no, tr('{{name}} 出发，已在 D365 领车 {{car}}（用车申请 {{apply}}）', name=link["engineer"],
+                                      car=v["vehicle_name"], apply=v["apply_name"] or v["apply_id"][:8]))
+                n += 1
+            if cur >= F.ONSITE_DONE:
+                readings = list(json.loads(v["miles"] or "{}").values())
+                before, after = trip_miles(readings)
+                if not v["returned_api"]:
+                    self.ops.return_vehicle_api(rid, before, after)
+                    self._vehicle_set(rid, returned_api=1)
+                when = parse_iso(o.get("mcs_onsitecompletiondate")) or datetime.now(timezone.utc)
+                self.ops.finish_return(rid, v["apply_id"], v["vehicle_id"], v["vehicle_name"], link["personnel_id"], before, after, when)
+                self._vehicle_set(rid, returned_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"), tries=0, error="")
+                self.log("ok", no, tr('现场完工，已在 D365 还车 {{car}}（用车前 / 后里程 {{b}} / {{a}}）', car=v["vehicle_name"],
+                                      b=format(before, "g"), a=format(after, "g")))
+                if not readings:
+                    self.log("warn", no, tr('工程师没在 WorkPal 写 Van Mileage 备注，还车里程记 0，请办公室在 D365 用车申请 {{apply}} 里补',
+                                            apply=v["apply_name"] or v["apply_id"][:8]))
+                elif len(readings) == 1:
+                    self.log("info", no, tr('只有一条 Van Mileage 备注，按本次行驶里程记（用车前 0）'))
+                n += 1
+            return n
+        except NeedLogin:
+            raise
+        except Exception as e:  # noqa: BLE001 - 下一轮接着写
+            tries = v["tries"] + 1
+            self._vehicle_set(rid, tries=tries, error=str(e)[:500])
+            what = tr('还车') if v["picked"] and cur >= F.ONSITE_DONE else tr('领车')
+            if tries == 1 or tries >= MAX_RETRIES:
+                self.log("error", no, tr('自动{{what}}写入 D365 失败：{{e}}', what=what, e=e)
+                         + (tr('（已试 {{n}} 次，不再自动处理，请在 D365 手动{{what}}）', n=tries, what=what) if tries >= MAX_RETRIES else ""))
+            return n
 
     # ---------- 配件 ----------
     def _warn_once(self, level: str, link: dict, key: str, msg: str):
@@ -687,6 +807,7 @@ class WpSync:
     # ---------- 界面操作 ----------
     def retry(self, d365_id: str):
         self._set_link(d365_id, state="open", retries=0, error="")
+        self.db.x("UPDATE wp_vehicle SET tries=0 WHERE d365_id=?", (d365_id,))
         self.start()
 
     def stop_link(self, d365_id: str):

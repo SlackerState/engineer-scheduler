@@ -65,6 +65,7 @@ DEFAULT_SETTINGS = {
     "wp_engineers": "Lee Ryan",     # 试点工程师（D365 人员名），多个用逗号
     "wp_interval_sec": 60,
     "wp_since": "",                 # 只同步这个时间之后派工的单（UTC ISO），第一次启用时自动填
+    "wp_vehicle": True,             # 出发时在 D365 领车（用车申请 + 领用记录），完工时还车（里程取 Van Mileage 备注）
     "wp_auto_accept": True,         # 派单后自动接单：D365 马上写「接收」，时间 = 派工时间，操作人 = 工程师
     "wp_pause_reason": 10,          # WorkPal 暂停 → D365 暂停维修原因：10 等待配件（三一供应）
     "wp_new_client_group": "Direct Customer",  # WorkPal 里对不上的客户，新建到这个客户分组

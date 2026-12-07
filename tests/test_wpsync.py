@@ -40,7 +40,9 @@ class FakeOps:
     def order(self, rid):
         return {"mcs_serviceorderid": rid, "mcs_orderstatus": self.status, "_mcs_engineer_value": "P1",
                 "mcs_ordertype": getattr(self, "order_type", None), "mcs_ispassed": getattr(self, "passed", False),
-                "mcs_dispatchdate": getattr(self, "dispatch", None)}
+                "mcs_dispatchdate": getattr(self, "dispatch", None), "_mcs_servicevehicleid_value": getattr(self, "order_vehicle", None),
+                "mcs_setofftime": "2026-05-28T08:30:00Z" if self.status >= F.DEPARTED else None,
+                "mcs_onsitecompletiondate": "2026-05-28T12:00:00Z" if self.status >= F.ONSITE_DONE else None}
 
     def _go(self, name, status, *a):
         self.calls.append((name, *a))
@@ -65,6 +67,22 @@ class FakeOps:
     def parts_and_borrows(self, rid): return self.d365_parts, self.borrows
     def set_consumption(self, sp_id, qty): self.calls.append(("consume", sp_id, qty))
 
+    vehicle, applies, fail_pick = None, [], 0
+
+    def vehicle_for(self, user_id): return self.vehicle
+    def vehicle_applies(self, rid): return self.applies
+    def create_vehicle_apply(self, rid, o, veh, user_id, when):
+        self.calls.append(("apply", veh["mcs_servicevehicleid"], user_id, when))
+        return "A1", "VUA001"
+    def pick_vehicle(self, rid, aid, vid, vname, personnel_id, when):
+        if self.fail_pick:
+            self.fail_pick -= 1
+            raise RuntimeError("boom")
+        self.calls.append(("pick", aid, vid, vname, personnel_id))
+    def return_vehicle_api(self, rid, before, after): self.calls.append(("return_api", before, after))
+    def finish_return(self, rid, aid, vid, vname, personnel_id, before, after, when):
+        self.calls.append(("finish_return", aid, vid, when))
+
     def backdate(self, rid, status, when, user_id, set_field=True):
         self.dates.append((status, when, user_id, set_field))
 
@@ -84,7 +102,9 @@ class FakeWp:
         self.part_rows.append({"object_id": pid, "part_code": code, "part_description": description,
                                "part_quantity_required": str(required), "part_quantity": str(used)})
         return pid
-    def note(self, nid): return {"note": "Hours 1234.5"}
+    texts: dict = {}
+
+    def note(self, nid): return {"note": self.texts.get(nid, "Hours 1234.5")}
     def document(self, doc_id): return {"title": "Charger serial", "classification": "Photo", "content_type": {"extension": ".jpg"}}
     def download(self, doc_id): return b"JPEG" + doc_id.encode()
     def unassign(self, *a): pass
@@ -102,7 +122,7 @@ class Pull(unittest.TestCase):
         self.sync.ops = self.ops = FakeOps()
         self.db.x("INSERT INTO wp_links(d365_id, order_no, engineer, personnel_id, user_id, wp_job_id, wp_user_id)"
                   " VALUES('R1', '2612000001', 'Lee Ryan', 'P1', 'SYS1', 'JOB-1', ?)", (ENG_WP,))
-        self.db.save_settings({"wp_auto_accept": False})  # 下面大多测工程师自己点接收；自动接单单独测
+        self.db.save_settings({"wp_auto_accept": False, "wp_vehicle": False})  # 下面大多测工程师自己点接收；自动接单、领还车单独测
 
     def tearDown(self):
         self.db.conn.close()
@@ -183,6 +203,43 @@ class Pull(unittest.TestCase):
         self.assertEqual([c for c in self.ops.calls if c[0] == "progress"],
                          [("progress", "[WorkPal] Van Mileage: Hours 1234.5"), ("progress", "[WorkPal] Van Mileage (edited): Hours 1234.5")])
         self.assertEqual(self.link()["hours"], 1234.5)
+
+    def test_van_taken_on_departure_and_returned_on_completion(self):
+        from backend.wpsync import trip_miles
+        self.assertEqual(trip_miles([45210, 45230, 45260]), (45210, 45260))
+        self.assertEqual(trip_miles([38.5]), (0, 38.5))  # 只有一条：本次行驶里程（同 App）
+        self.db.save_settings({"wp_vehicle": True})
+        self.ops.vehicle = {"mcs_servicevehicleid": "V1", "mcs_name": "GJ71 RYR", "mcs_status": 10}
+        self.ops.fail_pick = 1
+        mileage = lambda i, nid, verb="added": act(i, 27 if verb == "added" else 28, related_id=nid, action=f"Lee Ryan {verb} a Van Mileage note.")
+        log = [act(2, 69), act(3, 74), mileage(4, "NOT-1")]
+        wp = self.sync.wp = FakeWp(log)
+        wp.texts = {"NOT-1": "Van mileage 45,200", "NOT-2": "45,260 at site"}
+        self.sync._pull(self.link())  # 用车申请建好了，领用记录写失败：下一轮接着写，不重复建申请
+        self.assertEqual([c for c in self.ops.calls if c[0] in ("apply", "pick")],
+                         [("apply", "V1", "SYS1", datetime(2026, 5, 28, 8, 30, tzinfo=timezone.utc))])
+        self.sync._pull(self.link())
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls if c[0] in ("apply", "pick")], ["apply", "pick"])
+        self.assertEqual(self.ops.calls[-1], ("pick", "A1", "V1", "GJ71 RYR", "P1"))
+        wp.texts = {**wp.texts, "NOT-1": "Van mileage 45,210"}  # 改过的备注按新数字
+        wp.log = log + [mileage(5, "NOT-1", "edited"), act(6, 76), mileage(7, "NOT-2")]
+        wp.done_ts = str(T0 + 6000)
+        self.sync._pull(self.link())
+        vcalls = [c for c in self.ops.calls if c[0] in ("return_api", "finish_return")]
+        self.assertEqual(vcalls, [("return_api", 45210, 45260),
+                                  ("finish_return", "A1", "V1", datetime(2026, 5, 28, 12, 0, tzinfo=timezone.utc))])
+        self.sync._pull(self.link())
+        self.assertEqual(len([c for c in self.ops.calls if c[0] == "finish_return"]), 1)
+
+    def test_van_left_alone_when_already_taken_in_app(self):
+        self.db.save_settings({"wp_vehicle": True})
+        self.ops.vehicle = {"mcs_servicevehicleid": "V1", "mcs_name": "GJ71 RYR"}
+        self.ops.order_vehicle = "V1"
+        self.sync.wp = FakeWp([act(2, 74), act(3, 76)], done_ts=str(T0 + 6000))
+        self.sync._pull(self.link())
+        self.assertFalse([c for c in self.ops.calls if c[0] in ("apply", "pick", "return_api", "finish_return")])
+        self.assertIn("App", self.sync.logs()[0]["msg"])
 
     def test_risk_assessment_ticked_only_when_engineer_did_it(self):
         self.ops.order_type = 30  # 维修单：完工前要「评估是否通过」
