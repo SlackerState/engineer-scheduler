@@ -39,6 +39,7 @@ class FakeOps:
 
     def order(self, rid):
         return {"mcs_serviceorderid": rid, "mcs_orderstatus": self.status, "_mcs_engineer_value": "P1",
+                "mcs_ordertype": getattr(self, "order_type", None), "mcs_ispassed": getattr(self, "passed", False),
                 "mcs_dispatchdate": getattr(self, "dispatch", None)}
 
     def _go(self, name, status, *a):
@@ -46,6 +47,9 @@ class FakeOps:
         self.status = status
 
     def accept(self, rid): self._go("accept", F.ACCEPTED)
+    def pass_risk_assessment(self, rid):
+        self.calls.append(("risk_pass",))
+        self.passed = True
     def set_off(self, rid, lat=None, lng=None): self._go("set_off", F.DEPARTED)
     def arrive(self, rid, km=None, lat=None, lng=None): self._go("arrive", F.ARRIVED)
     def pause(self, rid, reason, when): self._go("pause", F.PAUSE_REPAIR, reason)
@@ -181,6 +185,18 @@ class Pull(unittest.TestCase):
         self.assertEqual([c for c in self.ops.calls if c[0] == "progress"],
                          [("progress", "[WorkPal] Van Mileage: Hours 1234.5"), ("progress", "[WorkPal] Van Mileage (edited): Hours 1234.5")])
         self.assertEqual(self.link()["hours"], 1234.5)
+
+    def test_risk_assessment_ticked_only_when_engineer_did_it(self):
+        self.ops.order_type = 30  # 维修单：完工前要「评估是否通过」
+        log = [act(2, 74), act(3, 76), act(4, 27, related_id="NOT-1", action="Lee Ryan added a General note.")]
+        self.sync.wp = FakeWp(log, done_ts=str(T0 + 6000))
+        self.sync._pull(self.link())
+        self.assertNotIn("complete", [c[0] for c in self.ops.calls])  # 没做 DRA：不完工、不替他勾
+        self.assertNotIn(("risk_pass",), self.ops.calls)
+        self.assertIn("Dynamic Risk Assessment", self.link()["error"])
+        self.sync.wp = FakeWp(log + [act(5, 3, action="Lee Ryan added a completed Dynamic Risk Assessment. on J-1")], done_ts=str(T0 + 6000))
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls][-2:], ["risk_pass", "complete"])
 
     def test_catches_up_only_new_actions(self):
         self.sync.wp = FakeWp([act(2, 69)])

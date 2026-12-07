@@ -21,7 +21,7 @@ from .browser import NeedLogin
 from .d365 import FV, NODE_NAMES
 from .db import DB
 from . import fieldops as F
-from .workpal import (A_FILE, A_TRAVEL_RESUME, A_NOTE, A_NOTE_EDIT, A_PAUSED, A_RECEIVED, A_STARTED, A_TRAVEL_START, A_TRAVEL_STOP, WorkPal, norm_name,
+from .workpal import (A_FILE, A_FORM, A_TRAVEL_RESUME, A_NOTE, A_NOTE_EDIT, A_PAUSED, A_RECEIVED, A_STARTED, A_TRAVEL_START, A_TRAVEL_STOP, WorkPal, norm_name,
                       postcode, uk_local, utc)
 
 SCHEMA = """
@@ -92,6 +92,7 @@ JOB_TYPE_DEFAULT = ("2", "1")
 _NUM = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"  # 1234、1234.5、2,500
 HOURS_IN_NOTE = re.compile(r"\b(?:machine\s+)?(?:hours?|hrs?|hour\s*meter|hourmeter)\b\s*(?:reading)?\s*[:=\-]?\s*" + _NUM
                            + r"|工作小时\s*[:：]?\s*" + _NUM, re.I)
+RISK_FORM = re.compile(r"added a completed .*risk assessment", re.I)  # WorkPal 的 Dynamic Risk Assessment 表单提交了
 NOTE_TYPE = re.compile(r"(?:added|edited) an? (.+?) note", re.I)  # 操作记录「Lee Ryan added a Van Mileage note.」里的备注类型
 
 
@@ -550,6 +551,13 @@ class WpSync:
             if cur == F.DEPARTED:
                 self._step(link, F.ARRIVED, when, self.ops.arrive, None, lat, lng)
                 return n + 1, F.ARRIVED
+        elif action == A_FORM and RISK_FORM.search(a.get("action") or ""):
+            # 工程师在 WorkPal 做了 Dynamic Risk Assessment → D365「评估是否通过」勾上（只在真做了的时候勾）
+            if not o.get("mcs_ispassed"):
+                self.ops.pass_risk_assessment(rid)
+                o["mcs_ispassed"] = True
+                self.log("ok", no, tr('{{name}} 在 WorkPal 完成了 Dynamic Risk Assessment，D365「评估是否通过」已勾上', name=link["engineer"]))
+                return 1, cur
         elif action == A_PAUSED:
             if cur in (F.ARRIVED, 95):
                 reason = int(self.db.settings().get("wp_pause_reason") or 10)
@@ -668,6 +676,8 @@ class WpSync:
             cur, n = F.ARRIVED, 1
         if cur < F.ARRIVED:
             raise RuntimeError(tr('D365 还没到「已到达」（现在是 {{s}}），先要有出发和到达', s=tr(NODE_NAMES.get(cur, str(cur)))))
+        if F.FieldOps.risk_required(self.ops.order(link["d365_id"])):
+            raise RuntimeError(tr('工程师还没在 WorkPal 提交 Dynamic Risk Assessment，D365「评估是否通过」没勾，不能现场完工；请工程师补做后点「重试」'))
         hours = self.db.one("SELECT hours FROM wp_links WHERE d365_id=?", (link["d365_id"],))["hours"]
         self._step(link, F.ONSITE_DONE, when, self.ops.complete, hours)
         return n + 1

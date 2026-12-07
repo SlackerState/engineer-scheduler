@@ -23,7 +23,10 @@ from . import net
 from .d365 import D365, ENTITY_SET, FV
 
 ACCEPTED, DEPARTED, ARRIVED, PAUSE_REPAIR, ONSITE_DONE = 70, 75, 90, 96, 100
-PARTS_LOCKED = {15, 100, 105, 110, 130, 140}  # 这些状态 D365 不让再加配件（同 d365.FINAL_CODES）
+PARTS_LOCKED = {15, 100, 105, 110, 130, 140}
+# 英国的维修 30、保养 80、40 类单，现场完工前「评估是否通过」（mcs_ispassed，环境安全 / 风险评估）必须勾上，
+# 不然 D365 表单提示 RiskAssessmentNotPassed 不让完工（mcs_serviceorder.js；服务代理商模式 20 不查）
+RISK_ORDER_TYPES = {30, 80, 40}  # 这些状态 D365 不让再加配件（同 d365.FINAL_CODES）
 CANCELLED = 15
 TRAVEL_SELF_DRIVE = 30
 ARRIVAL_MANUAL = 20
@@ -33,7 +36,7 @@ TIME_FIELD = {ACCEPTED: "mcs_acceptancedate", DEPARTED: "mcs_setofftime", ARRIVE
               PAUSE_REPAIR: "mcs_pausetime", ONSITE_DONE: "mcs_onsitecompletiondate"}
 HOURS_FIELDS = ("mcs_currentoperatinghours", "mcs_currentdrivingmileage", "mcs_currentoperatingvolume")
 
-ORDER_SELECT = ("mcs_serviceorderid,mcs_ordernumber,mcs_orderstatus,mcs_ordertype,_mcs_engineer_value,_mcs_customer_value,"
+ORDER_SELECT = ("mcs_serviceorderid,mcs_ordernumber,mcs_orderstatus,mcs_ordertype,mcs_ispassed,mcs_serviceordermode,_mcs_engineer_value,_mcs_customer_value,"
                 "mcs_equipmentno,mcs_equipmentmodel,mcs_orderdescription,mcs_equipmentlocation,mcs_equipmentcontact1,"
                 "mcs_equipmentcontacttel,mcs_appointmenttime,mcs_dispatchdate,mcs_latitude,mcs_longitude,createdon,"
                 + ",".join(HOURS_FIELDS))
@@ -118,12 +121,20 @@ class FieldOps:
         if rows and not rows[0].get("mcs_continuetime"):
             self._patch(f"mcs_servicepauserecords({rows[0]['mcs_servicepauserecordid']})", {"mcs_continuetime": iso(when)})
 
+    def pass_risk_assessment(self, rid: str):
+        """勾上「评估是否通过」（工程师在 WorkPal 做完 Dynamic Risk Assessment 之后）。"""
+        self._patch(f"{ENTITY_SET}({rid})", {"mcs_ispassed": True})
+
+    @staticmethod
+    def risk_required(o: dict) -> bool:
+        return o.get("mcs_ordertype") in RISK_ORDER_TYPES and o.get("mcs_serviceordermode") != 20 and not o.get("mcs_ispassed")
+
     def complete(self, rid: str, hours: float | None = None):
         o = self.order(rid)
         if not any(o.get(k) for k in HOURS_FIELDS):
             if hours is None:
                 raise RuntimeError(tr('现场完工要先填当前工作小时（D365 规定工作小时 / 行驶里程 / 方量至少填一项），'
-                                      'WorkPal 里没找到，请工程师在 WorkPal 加一条标题含 Hours 的备注写上小时数'))
+                                      'WorkPal 里没找到，请工程师在 WorkPal 加一条备注写上 Hours: 小时数'))
             self._patch(f"{ENTITY_SET}({rid})", {"mcs_currentoperatinghours": hours})
         self.d._action("Service_FieldServiceCompleteApi", {"OrderId": rid})
 

@@ -40,6 +40,7 @@ A_ASSIGNED, A_RECEIVED, A_TRAVEL_START, A_TRAVEL_STOP, A_STARTED, A_PAUSED, A_NO
 A_FILE = 8              # 上传照片 / 文件（related_id 是 DOC-…，说明在 title）
 A_TRAVEL_RESUME = 75    # 继续出发（暂停出发后）
 A_NOTE_EDIT = 28        # 改了一条备注（related_id 同一个 NOT-…）
+# A_FORM = 3 填了表单：action 是「Lee Ryan added a completed Dynamic Risk Assessment. on J-02799」
 
 POSTCODE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b", re.I)
 _NAME_NOISE = re.compile(r"\b(ltd|limited|plc|llp|uk|the|co|company|group)\b|\(.*?\)|[^a-z0-9 ]")

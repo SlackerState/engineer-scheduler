@@ -986,7 +986,6 @@
   "未知客户": "Unknown client",
   "状态已写入，但改实际时间 / 操作人失败：{{e}}": "Status written, but setting the actual time / operator failed: {{e}}",
   "现场完工写入 D365 失败：{{e}}": "Writing on-site completion to D365 failed: {{e}}",
-  "现场完工要先填当前工作小时（D365 规定工作小时 / 行驶里程 / 方量至少填一项），WorkPal 里没找到，请工程师在 WorkPal 加一条标题含 Hours 的备注写上小时数": "On-site completion needs the current operating hours (D365 requires hours, mileage or volume). None found in WorkPal; ask the engineer to add a WorkPal note titled with \"Hours\" containing the hour reading",
   "还没选试点工程师": "No pilot engineers selected",
   "（已重试 {{n}} 次，暂停这单，请处理后点「重试」）": " (tried {{n}} times; this order is paused, fix it and click Retry)",
   "；D365 里没找到工程师：{{names}}": "; engineers not found in D365: {{names}}",
@@ -1062,5 +1061,8 @@
   "配件进度写到 WorkPal 备注失败：{{e}}": "Could not write the parts progress to a WorkPal note: {{e}}",
   "配件 / 借料进度已写到 WorkPal 备注": "Parts / parts request progress written to a WorkPal note",
   "配件：工程师在 WorkPal 工单的 Parts 里加的配件（物料号 + 数量），自动加到 D365 这单的服务配件（待申请），日志里提醒；申请借料、提交审批仍在工作台做。D365 这单的配件和借料进度（待申请 / 审批中 / 已审批 / 已发货、借料单号、ERP 单号）有变化时，自动写一条英文备注到 WorkPal 工单，工程师在手机上能看到。": "Parts: parts the engineer adds under Parts on the WorkPal job (part number + quantity) are added to the D365 order's service parts (pending request) automatically and noted in the log; requesting and submitting the parts request is still done in the workbench. When the order's parts or parts request progress changes in D365 (pending / waiting for approval / approved / shipped, request number, ERP number), an English note is added to the WorkPal job so the engineer sees it on the phone.",
-  "现场完工需要「当前工作小时」：请工程师在 WorkPal 里加一条备注（任何类型，一般用 General），内容写 Hours: 1234（Hrs 1234、Hour meter 1234 也认）。": "On-site completion needs the current machine hours: ask the engineer to add a note in WorkPal (any type, usually General) reading Hours: 1234 (Hrs 1234 or Hour meter 1234 also work)."
+  "现场完工需要「当前工作小时」：请工程师在 WorkPal 里加一条备注（任何类型，一般用 General），内容写 Hours: 1234（Hrs 1234、Hour meter 1234 也认）。": "On-site completion needs the current machine hours: ask the engineer to add a note in WorkPal (any type, usually General) reading Hours: 1234 (Hrs 1234 or Hour meter 1234 also work).",
+  "现场完工要先填当前工作小时（D365 规定工作小时 / 行驶里程 / 方量至少填一项），WorkPal 里没找到，请工程师在 WorkPal 加一条备注写上 Hours: 小时数": "On-site completion needs the current machine hours first (D365 requires machine hours, mileage or volume), and none was found in WorkPal; ask the engineer to add a note in WorkPal reading Hours: <reading>",
+  "{{name}} 在 WorkPal 完成了 Dynamic Risk Assessment，D365「评估是否通过」已勾上": "{{name}} completed the Dynamic Risk Assessment in WorkPal; \"Assessment Pass/Fail\" ticked in D365",
+  "工程师还没在 WorkPal 提交 Dynamic Risk Assessment，D365「评估是否通过」没勾，不能现场完工；请工程师补做后点「重试」": "The engineer has not submitted the Dynamic Risk Assessment in WorkPal, so \"Assessment Pass/Fail\" is not ticked in D365 and the order cannot be completed on site; ask the engineer to complete it, then click Retry"
 }
