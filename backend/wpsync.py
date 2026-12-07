@@ -88,6 +88,10 @@ CACHE_SECONDS = 30 * 60
 #   召请（维修 30）→ VOR / VOR；保养 80 → Routine Maintenance / Routine；开机 20、交机 50 → Machine PDI / Routine
 JOB_TYPE = {30: ("1", "2"), 80: ("2", "1"), 20: ("8", "1"), 50: ("8", "1")}
 JOB_TYPE_DEFAULT = ("2", "1")
+# D365 订单类型的英文名（mcs_ordertype 选项的 1033 标签）：WorkPal 工单描述给英国工程师看，不用中文显示名
+ORDER_TYPE_EN = {1: "Shipment PDI", 10: "Arrival PDI", 20: "Startup Order", 30: "Repair", 40: "Tech Improve",
+                 50: "EQUIP. Handover", 60: "Patrol Inspection", 70: "Stock Inspection", 80: "Maintenance",
+                 90: "Advance Order", 100: "Overhaul shop order", 110: "Engine Repair Form"}
 # 备注内容里的当前工作小时：「Hours: 1234」「Hours 1234.5」「Hrs 1234」「Hour meter 1234」（WorkPal 没有 Hours 这种备注类型）
 _NUM = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"  # 1234、1234.5、2,500
 HOURS_IN_NOTE = re.compile(r"\b(?:machine\s+)?(?:hours?|hrs?|hour\s*meter|hourmeter)\b\s*(?:reading)?\s*[:=\-]?\s*" + _NUM
@@ -412,7 +416,7 @@ class WpSync:
         model, serial = o.get("mcs_equipmentmodel") or "", o.get("mcs_equipmentno") or ""
         desc = (o.get("mcs_orderdescription") or "").strip()
         title = " ".join(x for x in (no, model, serial, "-", desc.splitlines()[0][:60] if desc else "") if x).rstrip(" -")
-        lines = [f"D365 {no} · {o.get('mcs_ordertype' + FV) or ''}",
+        lines = [f"D365 {no} · {ORDER_TYPE_EN.get(otype) or o.get('mcs_ordertype' + FV) or ''}",
                  f"Customer: {o.get('_mcs_customer_value' + FV) or ''}",
                  f"Machine: {model} {serial}".strip(),
                  f"Contact: {o.get('mcs_equipmentcontact1') or ''} {o.get('mcs_equipmentcontacttel') or ''}".strip(),
