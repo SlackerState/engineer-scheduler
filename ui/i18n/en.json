@@ -1050,5 +1050,7 @@
   "改密钥文件权限失败：{{err}}": "Could not restrict the key file permissions: {{err}}",
   "找不到密钥文件：{{path}}": "Key file not found: {{path}}",
   "D365 没有给出上传地址：{{r}}": "D365 returned no upload address: {{r}}",
-  "照片 / 文件「{{name}}」已上传到 D365 工单附件": "Photo / file \"{{name}}\" uploaded to the D365 order attachments"
+  "照片 / 文件「{{name}}」已上传到 D365 工单附件": "Photo / file \"{{name}}\" uploaded to the D365 order attachments",
+  "自动接单写入 D365 失败：{{e}}": "Auto-accept could not be written to D365: {{e}}",
+  "派单后自动接单（D365 马上写「接收」，时间是派工时间，操作人是工程师；不勾则等工程师在 WorkPal 点 Received）": "Accept automatically when dispatched (D365 is set to Accepted right away, at the dispatch time, with the engineer as operator; unticked = wait for the engineer to tap Received in WorkPal)"
 }

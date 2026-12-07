@@ -29,7 +29,7 @@ from .wpsync import WpSync
 
 PORT = 8766
 # 工作台能改的设置
-SETTING_KEYS = ("wp_enabled", "wp_engineers", "wp_interval_sec", "wp_pause_reason", "wp_new_client_group", "d365_url")
+SETTING_KEYS = ("wp_enabled", "wp_engineers", "wp_interval_sec", "wp_auto_accept", "wp_pause_reason", "wp_new_client_group", "d365_url")
 WP_TOKEN_KEYS = ("wp_token", "wp_refresh_token", "wp_token_expires")
 
 

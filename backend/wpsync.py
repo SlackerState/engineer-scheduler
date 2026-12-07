@@ -368,8 +368,19 @@ class WpSync:
             self._set_link(rid, engineer=eng["name"], personnel_id=eng["id"], user_id=eng["user_id"], wp_user_id=eng["wp_user"]["id"])
             link.update(engineer=eng["name"], personnel_id=eng["id"], user_id=eng["user_id"], wp_user_id=eng["wp_user"]["id"])
             self.log("ok", no, tr('D365 改派给 {{name}}，WorkPal 已跟着改派', name=eng["name"]))
-        actions = [a for a in self.wp.action_log(link["wp_job_id"]) if int(a.get("id") or 0) > link["last_action_id"]]
         steps = 0
+        # 派单后自动接单：D365 写「接收」，时间 = 派工时间，操作人 = 工程师（WorkPal 里工程师之后再点 Received 就跳过）
+        if cur < F.ACCEPTED and self.db.settings().get("wp_auto_accept", True):
+            when = parse_iso(o.get("mcs_dispatchdate")) or parse_iso(o.get("createdon")) or datetime.now(timezone.utc)
+            try:
+                self._step(link, F.ACCEPTED, when, self.ops.accept)
+            except NeedLogin:
+                raise
+            except Exception as e:  # noqa: BLE001 - 下次再试
+                return self._fail(link, tr('自动接单写入 D365 失败：{{e}}', e=e))
+            cur, steps = F.ACCEPTED, 1
+            self._set_link(rid, d365_status=cur, retries=0, error="")
+        actions = [a for a in self.wp.action_log(link["wp_job_id"]) if int(a.get("id") or 0) > link["last_action_id"]]
         for a in actions:
             aid = int(a["id"])
             if a.get("meta_user") != link["wp_user_id"] and int(a.get("action_id") or 0) != A_FILE:

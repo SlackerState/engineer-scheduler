@@ -38,7 +38,8 @@ class FakeOps:
         self.status, self.calls, self.dates = 20, [], []
 
     def order(self, rid):
-        return {"mcs_serviceorderid": rid, "mcs_orderstatus": self.status, "_mcs_engineer_value": "P1"}
+        return {"mcs_serviceorderid": rid, "mcs_orderstatus": self.status, "_mcs_engineer_value": "P1",
+                "mcs_dispatchdate": getattr(self, "dispatch", None)}
 
     def _go(self, name, status, *a):
         self.calls.append((name, *a))
@@ -85,6 +86,7 @@ class Pull(unittest.TestCase):
         self.sync.ops = self.ops = FakeOps()
         self.db.x("INSERT INTO wp_links(d365_id, order_no, engineer, personnel_id, user_id, wp_job_id, wp_user_id)"
                   " VALUES('R1', '2612000001', 'Lee Ryan', 'P1', 'SYS1', 'JOB-1', ?)", (ENG_WP,))
+        self.db.save_settings({"wp_auto_accept": False})  # 下面大多测工程师自己点接收；自动接单单独测
 
     def tearDown(self):
         self.db.conn.close()
@@ -106,6 +108,18 @@ class Pull(unittest.TestCase):
         self.assertEqual(self.ops.dates[4], (F.ARRIVED, utc(T0 + 4200), "SYS1", False))
         link = self.link()
         self.assertEqual((link["state"], link["last_action_id"], link["d365_status"]), ("done", 9, F.ONSITE_DONE))
+
+    def test_auto_accept_at_dispatch_time_as_engineer(self):
+        self.db.save_settings({"wp_auto_accept": True})
+        self.ops.dispatch = "2026-05-28T08:00:00Z"
+        self.sync.wp = FakeWp([act(1, 23, OFFICE_WP)])
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls], ["accept"])
+        self.assertEqual(self.ops.dates[0], (F.ACCEPTED, datetime(2026, 5, 28, 8, 0, tzinfo=timezone.utc), "SYS1", True))
+        # 工程师之后在 WorkPal 点 Received：D365 已经接收，不再写
+        self.sync.wp = FakeWp([act(1, 23, OFFICE_WP), act(2, 69), act(3, 74)])
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off"])
 
     def test_catches_up_only_new_actions(self):
         self.sync.wp = FakeWp([act(2, 69)])
