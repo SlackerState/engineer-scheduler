@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import threading
+from pathlib import Path
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -20,7 +21,7 @@ from .browser import NeedLogin
 from .d365 import FV, NODE_NAMES
 from .db import DB
 from . import fieldops as F
-from .workpal import (A_NOTE, A_PAUSED, A_RECEIVED, A_STARTED, A_TRAVEL_START, A_TRAVEL_STOP, WorkPal, norm_name,
+from .workpal import (A_FILE, A_TRAVEL_RESUME, A_NOTE, A_PAUSED, A_RECEIVED, A_STARTED, A_TRAVEL_START, A_TRAVEL_STOP, WorkPal, norm_name,
                       postcode, uk_local, utc)
 
 SCHEMA = """
@@ -51,6 +52,13 @@ CREATE TABLE IF NOT EXISTS wp_log (
     order_no TEXT DEFAULT '',
     msg TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS wp_files (
+    doc_id TEXT PRIMARY KEY,         -- WorkPal 的 DOC-…
+    d365_id TEXT NOT NULL,
+    file_id TEXT DEFAULT '',         -- D365 的文件号
+    name TEXT DEFAULT '',
+    at TEXT DEFAULT (datetime('now', 'localtime'))
+);
 CREATE TABLE IF NOT EXISTS wp_clients (
     account_id TEXT PRIMARY KEY,
     wp_client_id TEXT NOT NULL,
@@ -68,6 +76,34 @@ JOB_TYPE = {30: ("1", "2"), 80: ("2", "1"), 20: ("8", "1"), 50: ("8", "1")}
 JOB_TYPE_DEFAULT = ("2", "1")
 HOURS_NOTE = re.compile(r"hour|hrs|小时", re.I)
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+# 工程师在 WorkPal 给照片写的说明 → D365 工单附件的类型（D365 附件页的分类）；对不上的算「其他照片」
+# 类型代码和名字见 D365 语言包 ms_languagefile_2052 的 mcs_serviceorder_filetype_*（按顺序匹配，先到先得）
+FILE_TYPE_OTHER_PHOTO = FILE_TYPE_OTHER_FILE = "011"   # 其他照片
+FILE_TYPES: list[tuple[str, str]] = [
+    (r"serial|name ?plate|\bplate\b|\bvin\b|\bpin\b|s/n|铭牌", "001"),                 # 铭牌号
+    (r"hour|\bhrs?\b|hour ?meter|工时|小时", "003"),                                     # 工时小时照
+    (r"(start|depart|before).*(mileage|odometer)|(mileage|odometer).*(start|depart|before)", "007"),  # 出发前里程照
+    (r"mileage|odometer|里程", "008"),                                                     # 到达后里程照
+    (r"job ?sheet|work ?sheet|work ?order|service ?report|工作单", "009"),                 # 服务工作单照
+    (r"old.*new|new.*old|replaced|replacement|old part|new part|新旧", "006"),             # 换件新旧对比照
+    (r"fault|damage|leak|broken|crack|issue|error|close|故障", "004"),                     # 故障近照
+    (r"whole|overall|machine|front|back|rear|side|left|right|整机", "002"),                # 整机远照
+    (r"customer|客户", "013"),                                                             # 与客户合影
+]
+
+
+def file_type(caption: str, photo: bool = True) -> str:
+    c = (caption or "").lower()
+    for pattern, code in FILE_TYPES:
+        if re.search(pattern, c):
+            return code
+    return FILE_TYPE_OTHER_PHOTO if photo else FILE_TYPE_OTHER_FILE
+
+
+def safe_name(name: str) -> str:
+    return re.sub(r"[\\/:*?\"<>|\s]+", "_", name).strip("_")[:120]
 
 
 def parse_iso(s: str | None) -> datetime | None:
@@ -336,7 +372,8 @@ class WpSync:
         steps = 0
         for a in actions:
             aid = int(a["id"])
-            if a.get("meta_user") != link["wp_user_id"]:  # 办公室的人在 WorkPal 里的操作（建单、指派等）不用写 D365
+            if a.get("meta_user") != link["wp_user_id"] and int(a.get("action_id") or 0) != A_FILE:
+                # 办公室的人在 WorkPal 里的操作（建单、指派等）不用写 D365；照片 / 文件谁传的都同步
                 self._set_link(rid, last_action_id=aid)
                 continue
             when = utc(a.get("timestamp")) or datetime.now(timezone.utc)
@@ -394,7 +431,9 @@ class WpSync:
             if cur < F.ACCEPTED:
                 self._step(link, F.ACCEPTED, when, self.ops.accept)
                 return 1, F.ACCEPTED
-        elif action == A_TRAVEL_START:
+        elif action == A_FILE and (a.get("related_id") or "").startswith("DOC-"):
+            return self._upload(link, a["related_id"]), cur
+        elif action in (A_TRAVEL_START, A_TRAVEL_RESUME):
             if cur < F.ACCEPTED:
                 self._step(link, F.ACCEPTED, when, self.ops.accept)
                 cur, n = F.ACCEPTED, n + 1
@@ -436,6 +475,23 @@ class WpSync:
                 self.log("ok", no, tr('{{name}} 的备注「{{title}}」已写入 D365 处理进度', name=link["engineer"], title=title or text[:20]))
                 return 1, cur
         return n, cur
+
+    def _upload(self, link: dict, doc_id: str) -> int:
+        """WorkPal 上传的一张照片 / 一个文件 → D365 工单附件。传过的不再传。"""
+        if self.db.one("SELECT 1 FROM wp_files WHERE doc_id=?", (doc_id,)):
+            return 0
+        doc = self.wp.document(doc_id)
+        caption = (doc.get("title") or "").strip()
+        ext = ((doc.get("content_type") or {}).get("extension") if isinstance(doc.get("content_type"), dict) else "") \
+            or Path(doc.get("file_name") or "").suffix or ".jpg"
+        photo = (doc.get("classification") or "Photo").lower() == "photo"
+        ftype = file_type(caption, photo)
+        name = safe_name(f"WorkPal_{caption or ('photo' if photo else 'file')}_{doc_id[4:12]}{ext}")
+        data = self.wp.download(doc_id)
+        fid = self.ops.upload_file(link["d365_id"], name, data, ftype)
+        self.db.x("INSERT OR REPLACE INTO wp_files(doc_id, d365_id, file_id, name) VALUES(?,?,?,?)", (doc_id, link["d365_id"], fid, name))
+        self.log("ok", link["order_no"], tr('照片 / 文件「{{name}}」已上传到 D365 工单附件', name=caption or name))
+        return 1
 
     def _complete(self, link: dict, cur: int, when: datetime) -> int:
         n = 0

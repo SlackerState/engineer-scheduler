@@ -51,6 +51,9 @@ class FakeOps:
     def resume(self, rid, when): self._go("resume", F.ARRIVED)
     def complete(self, rid, hours=None): self._go("complete", F.ONSITE_DONE, hours)
     def add_progress(self, rid, text, when): self.calls.append(("progress", text))
+    def upload_file(self, rid, name, data, ftype):
+        self.calls.append(("upload", name, data, ftype))
+        return "F-" + name
 
     def backdate(self, rid, status, when, user_id, set_field=True):
         self.dates.append((status, when, user_id, set_field))
@@ -65,6 +68,8 @@ class FakeWp:
     def action_log(self, job_id): return self.log
     def job(self, job_id): return {"job": {"completion_timestamp": self.done_ts}}
     def note(self, nid): return {"note": "Hours 1234.5"}
+    def document(self, doc_id): return {"title": "Charger serial", "classification": "Photo", "content_type": {"extension": ".jpg"}}
+    def download(self, doc_id): return b"JPEG" + doc_id.encode()
     def unassign(self, *a): pass
 
 
@@ -123,6 +128,18 @@ class Pull(unittest.TestCase):
         self.assertEqual((link["last_action_id"], link["retries"], link["state"]), (0, 1, "open"))
         self.assertIn("D365 says no", link["error"])
         self.assertEqual(self.ops.calls, [])
+
+    def test_photos_go_to_d365_attachments_once(self):
+        log = [act(2, 69), act(3, 8, OFFICE_WP, related_id="DOC-abcdef12-0000"), act(4, 8, related_id="DOC-99999999-1111")]
+        self.sync.wp = FakeWp(log)
+        self.sync._pull(self.link())
+        ups = [c for c in self.ops.calls if c[0] == "upload"]
+        self.assertEqual(len(ups), 2)  # 办公室补传的照片也同步
+        self.assertEqual(ups[0][1:], ("WorkPal_Charger_serial_abcdef12.jpg", b"JPEGDOC-abcdef12-0000", "001"))
+        # 同一张照片再出现（比如重试时）不再传
+        self.db.x("UPDATE wp_links SET last_action_id=0")
+        self.sync._pull(self.link())
+        self.assertEqual(len([c for c in self.ops.calls if c[0] == "upload"]), 2)
 
     def test_completion_needs_arrival(self):
         self.sync.wp = FakeWp([act(2, 69)], done_ts=str(T0 + 9000))

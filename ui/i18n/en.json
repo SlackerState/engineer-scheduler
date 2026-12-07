@@ -1048,5 +1048,7 @@
   "D365 登录失败：{{e}}": "D365 sign-in failed: {{e}}",
   "{{system}} 未登录或登录已过期，同步暂停，请点上面的登录。": "{{system}} is not signed in or the sign-in expired; sync is paused. Use the sign-in button above.",
   "改密钥文件权限失败：{{err}}": "Could not restrict the key file permissions: {{err}}",
-  "找不到密钥文件：{{path}}": "Key file not found: {{path}}"
+  "找不到密钥文件：{{path}}": "Key file not found: {{path}}",
+  "D365 没有给出上传地址：{{r}}": "D365 returned no upload address: {{r}}",
+  "照片 / 文件「{{name}}」已上传到 D365 工单附件": "Photo / file \"{{name}}\" uploaded to the D365 order attachments"
 }

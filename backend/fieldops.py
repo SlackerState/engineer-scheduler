@@ -14,10 +14,12 @@ WorkPal 同步是事后补写，所以写完再把工单上的节点时间改成
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from .i18n import tr
+from . import net
 from .d365 import D365, ENTITY_SET, FV
 
 ACCEPTED, DEPARTED, ARRIVED, PAUSE_REPAIR, ONSITE_DONE = 70, 75, 90, 96, 100
@@ -127,6 +129,23 @@ class FieldOps:
     def add_progress(self, rid: str, text: str, when: datetime):
         self._post("mcs_serviceorderprocessingprogresses", {"mcs_processingprogress": text[:2000], "mcs_processingtime": iso(when),
                                                             "mcs_serviceorder@odata.bind": f"/{ENTITY_SET}({rid})"})
+
+    def upload_file(self, rid: str, name: str, data: bytes, ftype: str) -> str:
+        """给工单加一个附件，同 D365 工单的附件页（mcs_/CommonCore/Scripts/fileUpload.js）：
+        mcs_InitUploadFile 拿到文件号和上传地址 → PUT 文件 → mcs_CommitUploadFile。返回 D365 的文件号。"""
+        res = self.d._action("mcs_InitUploadFile", {"EntityID": rid, "EntityName": "mcs_serviceorder", "FileName": name, "Type": ftype})
+        if isinstance(res.get("Result"), str):
+            res = json.loads(res["Result"])
+        fid, url = res.get("ID"), res.get("FileUrl")
+        if not fid or not url:
+            raise RuntimeError(tr('D365 没有给出上传地址：{{r}}', r=str(res)[:200]))
+        # 一次 PUT 整个文件（Azure Blob 的 Put Blob；网页按 4 MB 分块对同一地址 PUT，照片都小于 4 MB 时和这一样）
+        r = net.request("D365", "PUT", url, content=data, timeout=180, headers={
+            "Content-Type": "application/octet-stream", "x-ms-version": "2019-12-12", "x-ms-blob-type": "BlockBlob",
+            "x-ms-date": datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")})
+        net.check("D365", r)
+        self.d._action("mcs_CommitUploadFile", {"ID": fid, "EntityID": rid, "EntityName": "mcs_serviceorder"})
+        return fid
 
     # ---------- 事后补：实际时间 + 工程师 ----------
     def backdate(self, rid: str, status: int, when: datetime, user_id: str, set_field: bool = True):

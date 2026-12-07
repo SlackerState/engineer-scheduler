@@ -35,6 +35,8 @@ REFRESH_LEEWAY = 5 * 60  # 秒：离过期不到 5 分钟就先续期（同网�
 
 # 操作记录的 action_id
 A_ASSIGNED, A_RECEIVED, A_TRAVEL_START, A_TRAVEL_STOP, A_STARTED, A_PAUSED, A_NOTE, A_FORM = 23, 69, 74, 76, 72, 255, 27, 3
+A_FILE = 8              # 上传照片 / 文件（related_id 是 DOC-…，说明在 title）
+A_TRAVEL_RESUME = 75    # 继续出发（暂停出发后）
 
 POSTCODE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b", re.I)
 _NAME_NOISE = re.compile(r"\b(ltd|limited|plc|llp|uk|the|co|company|group)\b|\(.*?\)|[^a-z0-9 ]")
@@ -209,6 +211,19 @@ class WorkPal:
         rows = self.serve("action-log", job_id=job_id)
         rows = rows if isinstance(rows, list) else []
         return sorted(rows, key=lambda r: int(r.get("id") or 0))
+
+    def document(self, doc_id: str) -> dict:
+        """一张照片 / 一个文件：title（工程师写的说明）、file_name、classification（Photo / Document）、content_type、经纬度。"""
+        return (self._call("GET", f"{self.v2}/documents/{doc_id}") or {}).get("data") or {}
+
+    def download(self, doc_id: str) -> bytes:
+        """文件内容：v2/documents/{id}/file 跳转到云存储的临时地址（不带登录信息去下）。"""
+        url = f"{self.v2}/documents/{doc_id}/file?token={self._token()}"
+        r = net.request("WorkPal", "GET", url, headers={"Authorization": "Bearer " + self._token()}, follow_redirects=False)
+        if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
+            r = net.request("WorkPal", "GET", r.headers["location"], timeout=120)
+        net.check("WorkPal", r)
+        return r.content
 
     def note(self, note_id: str) -> dict:
         return (self._call("GET", f"{self.app}/notes/{note_id}") or {}).get("note") or {}
