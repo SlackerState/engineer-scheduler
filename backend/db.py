@@ -60,6 +60,17 @@ DEFAULT_SETTINGS = {
     # 排班表显示
     "schedule_start": "",
     "schedule_days": 14,
+    # WorkPal 同步（工程师只用 WorkPal，软件跟着写 D365）
+    "wp_enabled": False,
+    "wp_engineers": "Lee Ryan",     # 试点工程师（D365 人员名），多个用逗号
+    "wp_interval_sec": 60,
+    "wp_since": "",                 # 只同步这个时间之后派工的单（UTC ISO），第一次启用时自动填
+    "wp_pause_reason": 10,          # WorkPal 暂停 → D365 暂停维修原因：10 等待配件（三一供应）
+    "wp_new_client_group": "Direct Customer",  # WorkPal 里对不上的客户，新建到这个客户分组
+    "wp_url": "https://sanygroup.workpal.cloud",
+    # 常驻（放在服务器上一直运行）
+    "keep_running": False,          # 关掉窗口后程序继续在后台运行
+    "autostart": False,             # Windows 登录后自动在后台启动
 }
 
 SCHEMA = """

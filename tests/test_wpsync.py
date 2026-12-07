@@ -1,0 +1,135 @@
+"""WorkPal 同步：时间换算、参数编码、按 WorkPal 操作记录推进 D365。运行：python -m unittest discover tests"""
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from backend import fieldops as F
+from backend.db import DB
+from backend.workpal import _enc_params, norm_name, postcode, uk_local, utc
+from backend.wpsync import WpSync
+
+ENG_WP, OFFICE_WP = "USR-eng", "USR-office"
+T0 = 1_780_000_000  # 2026-05-28（英国夏令时）
+
+
+class Helpers(unittest.TestCase):
+    def test_uk_local_follows_summer_time(self):
+        self.assertEqual(uk_local(datetime(2026, 1, 15, 9, 0, tzinfo=timezone.utc)), datetime(2026, 1, 15, 9, 0))
+        self.assertEqual(uk_local(datetime(2026, 7, 1, 9, 0, tzinfo=timezone.utc)), datetime(2026, 7, 1, 10, 0))
+        # 2026 年 3 月 29 日 01:00 UTC 开始、10 月 25 日 01:00 UTC 结束
+        self.assertEqual(uk_local(datetime(2026, 3, 29, 0, 59, tzinfo=timezone.utc)).hour, 0)
+        self.assertEqual(uk_local(datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc)).hour, 2)
+        self.assertEqual(uk_local(datetime(2026, 10, 25, 0, 59, tzinfo=timezone.utc)).hour, 1)
+        self.assertEqual(uk_local(datetime(2026, 10, 25, 1, 0, tzinfo=timezone.utc)).hour, 1)
+
+    def test_enc_params_like_the_web_page(self):
+        # 值先 encodeURIComponent，整串再 encodeURI：值里的 & / 空格不会把字段拆开
+        self.assertEqual(_enc_params({"job_title": "A & B", "ou": "USR-1"}), "job_title=A%2520%2526%2520B///ou=USR-1")
+
+    def test_names_and_postcodes(self):
+        self.assertEqual(norm_name("Acme Plant Hire Ltd."), norm_name("ACME PLANT HIRE LIMITED"))
+        self.assertEqual(postcode("Unit 4, Bow Road, Maidstone me15 6ab"), "ME15 6AB")
+        self.assertEqual(utc("0"), None)
+
+
+class FakeOps:
+    def __init__(self):
+        self.status, self.calls, self.dates = 20, [], []
+
+    def order(self, rid):
+        return {"mcs_serviceorderid": rid, "mcs_orderstatus": self.status, "_mcs_engineer_value": "P1"}
+
+    def _go(self, name, status, *a):
+        self.calls.append((name, *a))
+        self.status = status
+
+    def accept(self, rid): self._go("accept", F.ACCEPTED)
+    def set_off(self, rid, lat=None, lng=None): self._go("set_off", F.DEPARTED)
+    def arrive(self, rid, km=None, lat=None, lng=None): self._go("arrive", F.ARRIVED)
+    def pause(self, rid, reason, when): self._go("pause", F.PAUSE_REPAIR, reason)
+    def resume(self, rid, when): self._go("resume", F.ARRIVED)
+    def complete(self, rid, hours=None): self._go("complete", F.ONSITE_DONE, hours)
+    def add_progress(self, rid, text, when): self.calls.append(("progress", text))
+
+    def backdate(self, rid, status, when, user_id, set_field=True):
+        self.dates.append((status, when, user_id, set_field))
+
+    status_name = staticmethod(F.FieldOps.status_name)
+
+
+class FakeWp:
+    def __init__(self, log, done_ts="0"):
+        self.log, self.done_ts = log, done_ts
+
+    def action_log(self, job_id): return self.log
+    def job(self, job_id): return {"job": {"completion_timestamp": self.done_ts}}
+    def note(self, nid): return {"note": "Hours 1234.5"}
+    def unassign(self, *a): pass
+
+
+def act(i, action_id, user=ENG_WP, **kw):
+    return {"id": str(i), "action_id": str(action_id), "meta_user": user, "timestamp": str(T0 + i * 600), "action": "x", **kw}
+
+
+class Pull(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = DB(Path(self.tmp.name) / "t.db")
+        self.sync = WpSync(self.db, d365=None, wp=None)
+        self.sync.ops = self.ops = FakeOps()
+        self.db.x("INSERT INTO wp_links(d365_id, order_no, engineer, personnel_id, user_id, wp_job_id, wp_user_id)"
+                  " VALUES('R1', '2612000001', 'Lee Ryan', 'P1', 'SYS1', 'JOB-1', ?)", (ENG_WP,))
+
+    def tearDown(self):
+        self.db.conn.close()
+        self.tmp.cleanup()
+
+    def link(self):
+        return self.db.one("SELECT * FROM wp_links WHERE d365_id='R1'")
+
+    def test_full_visit_in_order(self):
+        log = [act(1, 23, OFFICE_WP), act(2, 69), act(3, 74), act(4, 76), act(5, 255), act(6, 74), act(7, 76),
+               act(8, 27, related_id="NOT-1", note_title="Hours"), act(9, 72)]
+        self.sync.wp = FakeWp(log, done_ts=str(T0 + 6000))
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls],
+                         ["accept", "set_off", "arrive", "pause", "resume", "progress", "complete"])
+        self.assertEqual(self.ops.calls[-1], ("complete", 1234.5))
+        # 节点时间 = 工程师在 WorkPal 的操作时间；恢复维修不改工单上的到达时间；操作人 = 工程师
+        self.assertEqual(self.ops.dates[0], (F.ACCEPTED, utc(T0 + 1200), "SYS1", True))
+        self.assertEqual(self.ops.dates[4], (F.ARRIVED, utc(T0 + 4200), "SYS1", False))
+        link = self.link()
+        self.assertEqual((link["state"], link["last_action_id"], link["d365_status"]), ("done", 9, F.ONSITE_DONE))
+
+    def test_catches_up_only_new_actions(self):
+        self.sync.wp = FakeWp([act(2, 69)])
+        self.sync._pull(self.link())
+        self.sync.wp = FakeWp([act(2, 69), act(3, 74)])
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off"])
+
+    def test_start_work_without_travel_fills_in_departure_and_arrival(self):
+        self.sync.wp = FakeWp([act(2, 72)])
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off", "arrive"])
+
+    def test_failure_stops_and_retries_later(self):
+        def boom(rid): raise RuntimeError("D365 says no")
+        self.ops.accept = boom
+        self.sync.wp = FakeWp([act(2, 69), act(3, 74)])
+        self.sync._pull(self.link())
+        link = self.link()
+        self.assertEqual((link["last_action_id"], link["retries"], link["state"]), (0, 1, "open"))
+        self.assertIn("D365 says no", link["error"])
+        self.assertEqual(self.ops.calls, [])
+
+    def test_completion_needs_arrival(self):
+        self.sync.wp = FakeWp([act(2, 69)], done_ts=str(T0 + 9000))
+        self.sync._pull(self.link())
+        self.assertNotIn("complete", [c[0] for c in self.ops.calls])
+        self.assertEqual(self.link()["retries"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

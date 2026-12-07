@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import traceback
+import urllib.request
 import webbrowser
 from pathlib import Path
 
@@ -68,25 +69,100 @@ def wait_ui_closed(proc, httpd, api):
         time.sleep(1)
 
 
+# ---------- 常驻：放在服务器上一直运行（WorkPal 同步） ----------
+# 已在运行的程序把端口记在数据目录的 instance.json；再打开程序时只开一个窗口连过去，不再起第二个（两个会同时写 D365）。
+def _instance_file() -> Path:
+    from backend.db import app_dir
+    return app_dir() / "instance.json"
+
+
+def running_instance() -> int | None:
+    try:
+        port = int(json.loads(_instance_file().read_text(encoding="utf-8"))["port"])
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/__instance", timeout=2) as r:
+            return port if r.read() == b"engineer-scheduler" else None
+    except Exception:
+        return None
+
+
+def _mark_instance(port: int):
+    try:
+        _instance_file().write_text(json.dumps({"pid": os.getpid(), "port": port}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _clear_instance():
+    try:
+        if json.loads(_instance_file().read_text(encoding="utf-8")).get("pid") == os.getpid():
+            _instance_file().unlink()
+    except Exception:
+        pass
+
+
+def _keep_running(api) -> bool:
+    try:
+        return bool(api._db.settings().get("keep_running"))
+    except Exception:
+        return False
+
+
+def _edge_args(edge: str, port: int, profile: str) -> list[str]:
+    return [edge, f"--app=http://127.0.0.1:{port}/", f"--user-data-dir={profile}", "--window-size=1400,880",
+            "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions"]
+
+
+def open_window_to(port: int) -> bool:
+    """程序已在后台运行：只开一个窗口连过去。"""
+    edge = find_edge()
+    if edge:
+        from backend.db import app_dir
+        subprocess.Popen(_edge_args(edge, port, str(app_dir() / "ui-window")))
+    else:
+        webbrowser.open(f"http://127.0.0.1:{port}/")
+    ui_log(f"程序已在运行（端口 {port}），打开窗口")
+    return True
+
+
+def run_background(api, ui: Path):
+    """--background：只启动同步和本地服务，不开窗口（开机自启用）。用「退出程序」按钮或任务管理器结束。"""
+    from backend.server import serve
+    port = int(os.environ.get("ES_PORT") or 0) or free_port()
+    httpd = serve(api, ui, "127.0.0.1", port, background=True)
+    _mark_instance(port)
+    ui_log(f"后台启动 v{_version()}：端口 {port}")
+    try:
+        while not getattr(api, "_quitting", False):
+            time.sleep(1)
+    finally:
+        _clear_instance()
+        httpd.shutdown()
+        api.shutdown()
+
+
 def run_edge_window(api, ui: Path) -> bool:
-    """Windows：本地服务 + Edge 应用模式窗口（无地址栏），不依赖 .NET / pythonnet。窗口关掉即退出。"""
+    """Windows：本地服务 + Edge 应用模式窗口（无地址栏），不依赖 .NET / pythonnet。
+    窗口关掉即退出；设置里开了「关掉窗口后继续在后台运行」时，程序留在后台继续同步。"""
     edge = os.environ.get("ES_EDGE") or find_edge()  # ES_EDGE：CI 用来模拟 Edge 交接进程
     if not edge:
         return False
     from backend.server import serve
     port = int(os.environ.get("ES_PORT") or 0) or free_port()
     httpd = serve(api, ui, "127.0.0.1", port, background=True)
+    _mark_instance(port)
     # 每次用独立的临时配置目录，保证 Edge 窗口是我们自己的进程，关闭时能感知到
     profile = tempfile.mkdtemp(prefix="es-ui-")
-    proc = subprocess.Popen([
-        edge, f"--app=http://127.0.0.1:{port}/", f"--user-data-dir={profile}", "--window-size=1400,880",
-        "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions",
-    ])
+    proc = subprocess.Popen(_edge_args(edge, port, profile))
     ui_log(f"启动 v{_version()}：端口 {port}，Edge {edge}（进程 {proc.pid}）")
     api._ui_proc = proc
     try:
         wait_ui_closed(proc, httpd, api)
+        if _keep_running(api) and not getattr(api, "_quitting", False):
+            ui_log("窗口已关闭，按设置在后台继续运行")
+            while not getattr(api, "_quitting", False):
+                time.sleep(1)
     finally:
+        _clear_instance()
         httpd.shutdown()
         api.shutdown()
         shutil.rmtree(profile, ignore_errors=True)
@@ -140,6 +216,7 @@ def run(resource: Path, ui: Path):
     ap.add_argument("--web", action="store_true", help="以网页模式运行")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--background", action="store_true", help="后台运行，不开窗口（开机自启用）")
     ap.add_argument("--selftest", metavar="OUT_JSON")
     ap.add_argument("--apply-update", nargs=2, metavar=("OLD_PID", "TARGET_DIR"),
                     help="Windows 在线更新：由新版本执行，替换安装目录后重新打开")
@@ -153,9 +230,19 @@ def run(resource: Path, ui: Path):
         finish_windows_update(int(args.apply_update[0]), args.apply_update[1])
         return
 
+    if not args.web:
+        port = running_instance()
+        if port:  # 已经在运行（多半是后台常驻）：别再起第二个
+            if not args.background:
+                open_window_to(port)
+            return
+
     from backend.api import Api
     api = Api()
 
+    if args.background:
+        run_background(api, ui)
+        return
     if args.web:
         from backend.server import serve
         serve(api, ui, args.host, args.port)

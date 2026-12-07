@@ -1,0 +1,454 @@
+"""WorkPal 同步：工程师只用 WorkPal，D365 由软件跟着写。
+
+D365 → WorkPal：派给试点工程师的新单（启用同步之后派工的），在 WorkPal 里建好工单（Client Reference = D365 订单号）
+  并指派给这位工程师；D365 里改派、取消了，WorkPal 里跟着取消指派。
+WorkPal → D365：读每单的操作记录（action-log），工程师的接收、开始 / 停止出发、开始作业、暂停、加备注、完成，
+  按 D365 表单按钮的做法推进状态（见 fieldops.py），再把节点时间改成实际时间、操作人改成工程师。
+  电脑关着的时候没同步也不要紧：下次运行时按顺序补上，时间仍是工程师实际操作的时间。
+
+本地表：wp_links（D365 订单 ↔ WorkPal 工单，处理到哪条操作记录）、wp_log（同步日志）、wp_clients（D365 客户 ↔ WorkPal 客户）。
+"""
+from __future__ import annotations
+
+import re
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+from .i18n import tr
+from .browser import NeedLogin
+from .d365 import FV, NODE_NAMES
+from .db import DB
+from . import fieldops as F
+from .workpal import (A_NOTE, A_PAUSED, A_RECEIVED, A_STARTED, A_TRAVEL_START, A_TRAVEL_STOP, WorkPal, norm_name,
+                      postcode, uk_local, utc)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS wp_links (
+    d365_id TEXT PRIMARY KEY,
+    order_no TEXT DEFAULT '',
+    customer TEXT DEFAULT '',
+    engineer TEXT DEFAULT '',
+    personnel_id TEXT DEFAULT '',
+    user_id TEXT DEFAULT '',         -- 工程师在 D365 的系统用户（改操作人用）
+    wp_job_id TEXT DEFAULT '',
+    wp_job_ref TEXT DEFAULT '',
+    wp_user_id TEXT DEFAULT '',
+    last_action_id INTEGER NOT NULL DEFAULT 0,
+    d365_status INTEGER,
+    d365_status_name TEXT DEFAULT '',
+    hours REAL,                      -- 工程师在 WorkPal 备注里写的当前工作小时（现场完工要用）
+    state TEXT NOT NULL DEFAULT 'open',  -- open 同步中 / done 已完工 / cancelled 已取消 / handed_off 改派给非试点工程师 / error
+    error TEXT DEFAULT '',
+    retries INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+CREATE TABLE IF NOT EXISTS wp_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT DEFAULT (datetime('now', 'localtime')),
+    level TEXT DEFAULT 'info',      -- info / ok / warn / error
+    order_no TEXT DEFAULT '',
+    msg TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS wp_clients (
+    account_id TEXT PRIMARY KEY,
+    wp_client_id TEXT NOT NULL,
+    wp_group_id TEXT NOT NULL,
+    name TEXT DEFAULT ''
+);
+"""
+
+MAX_RETRIES = 5
+LOG_KEEP = 3000
+CACHE_SECONDS = 30 * 60
+# D365 订单类型 → WorkPal 的工单类型 id、优先级 id（WorkPal 设置里的 job_types / PRIORITY_CODES）
+#   召请（维修 30）→ VOR / VOR；保养 80 → Routine Maintenance / Routine；开机 20、交机 50 → Machine PDI / Routine
+JOB_TYPE = {30: ("1", "2"), 80: ("2", "1"), 20: ("8", "1"), 50: ("8", "1")}
+JOB_TYPE_DEFAULT = ("2", "1")
+HOURS_NOTE = re.compile(r"hour|hrs|小时", re.I)
+NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+def parse_iso(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+class WpSync:
+    def __init__(self, db: DB, d365, wp: WorkPal):
+        self.db, self.d365, self.wp = db, d365, wp
+        self.ops = F.FieldOps(d365)
+        with db.lock:
+            db.conn.executescript(SCHEMA)
+            db.conn.commit()
+        self.lock = threading.Lock()
+        self.state = {"running": False, "last_run": "", "ok": None, "message": "", "need_login": ""}
+        self._cache: dict = {}
+        self._pilots: list[dict] = []
+        self._warned: set = set()
+        threading.Thread(target=self._loop, name="wp-sync", daemon=True).start()
+
+    # ---------- 日志 ----------
+    def log(self, level: str, order_no: str, msg: str):
+        self.db.x("INSERT INTO wp_log(level, order_no, msg) VALUES(?,?,?)", (level, order_no or "", msg))
+        if level in ("warn", "error"):
+            self.db.x(f"DELETE FROM wp_log WHERE id <= (SELECT MAX(id) FROM wp_log) - {LOG_KEEP}")
+
+    def logs(self, limit: int = 300) -> list[dict]:
+        return self.db.q("SELECT * FROM wp_log ORDER BY id DESC LIMIT ?", (int(limit),))
+
+    def links(self) -> list[dict]:
+        return self.db.q("SELECT * FROM wp_links ORDER BY created_at DESC LIMIT 300")
+
+    def _set_link(self, d365_id: str, **kw):
+        kw["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cols = ", ".join(f"{k}=?" for k in kw)
+        self.db.x(f"UPDATE wp_links SET {cols} WHERE d365_id=?", (*kw.values(), d365_id))
+
+    # ---------- 定时 ----------
+    def _loop(self):
+        while True:
+            time.sleep(10)
+            s = self.db.settings()
+            if not s.get("wp_enabled") or self.state["running"]:
+                continue
+            last = self.state["last_run"]
+            gap = max(30, int(s.get("wp_interval_sec") or 60))
+            if self.state["need_login"]:
+                gap = max(gap, 600)  # 没登录时少试几次，等人来登录
+            if not last or time.time() - self.state.get("_t", 0) >= gap:
+                self.start()
+
+    def start(self) -> bool:
+        if not self.lock.acquire(blocking=False):
+            return False
+        self.state.update(running=True, message=tr('同步中…'))
+        threading.Thread(target=self._run_locked, name="wp-sync-run", daemon=True).start()
+        return True
+
+    def _run_locked(self):
+        try:
+            msg = self.run_once()
+            self.state.update(ok=True, need_login="", message=msg)
+        except NeedLogin as e:
+            system = "WorkPal" if "WorkPal" in str(e) else "D365"
+            if self.state["need_login"] != system:
+                self.log("error", "", tr('{{e}}，请在「WorkPal 同步」页登录 {{system}}', e=e, system=system))
+            self.state.update(ok=False, need_login=system, message=str(e))
+        except Exception as e:  # noqa: BLE001 - 显示给用户
+            self.log("error", "", tr('同步出错：{{e}}', e=e))
+            self.state.update(ok=False, message=tr('同步出错：{{e}}', e=e))
+        finally:
+            self.state.update(running=False, last_run=datetime.now().strftime("%Y-%m-%d %H:%M:%S"), _t=time.time())
+            self.lock.release()
+
+    def _cached(self, key: str, fn):
+        hit = self._cache.get(key)
+        if hit and time.time() - hit[0] < CACHE_SECONDS:
+            return hit[1]
+        val = fn()
+        self._cache[key] = (time.time(), val)
+        return val
+
+    # ---------- 主流程 ----------
+    def run_once(self) -> str:
+        s = self.db.settings()
+        names = [n.strip() for n in re.split(r"[,，;；\n]", s.get("wp_engineers") or "") if n.strip()]
+        if not names:
+            return tr('还没选试点工程师')
+        since = parse_iso(s.get("wp_since")) or datetime.now(timezone.utc)
+        pilots = self._cached("pilots:" + "|".join(names), lambda: self.ops.personnel(names))
+        missing = set(n.lower() for n in names) - {p["name"].lower() for p in pilots}
+        wp_users = self._cached("wp_users", self.wp.users)
+        by_name = {norm_name(u["name"]): u for u in wp_users}
+        for p in pilots:
+            p["wp_user"] = by_name.get(norm_name(p["name"])) or by_name.get(norm_name(" ".join(reversed(p["name"].split()))))
+        self._pilots = pilots
+        created = 0
+        for o in self.ops.orders_for([p["id"] for p in pilots], since):
+            try:
+                created += self._push(o, pilots)
+            except NeedLogin:
+                raise
+            except Exception as e:  # noqa: BLE001 - 一单出错不影响别的单
+                self.log("error", o.get("mcs_ordernumber"), tr('在 WorkPal 建单 / 指派失败：{{e}}', e=e))
+        steps = 0
+        for link in self.db.q("SELECT * FROM wp_links WHERE state='open'"):
+            try:
+                steps += self._pull(link)
+            except NeedLogin:
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.log("error", link["order_no"], tr('同步 WorkPal 操作记录失败：{{e}}', e=e))
+        n_open = self.db.one("SELECT COUNT(*) n FROM wp_links WHERE state='open'")["n"]
+        msg = tr('{{time}} 同步完成：同步中 {{n}} 单，新建 {{c}} 单，写入 D365 {{s}} 步', time=datetime.now().strftime("%H:%M"),
+                 n=n_open, c=created, s=steps)
+        if missing:
+            msg += tr('；D365 里没找到工程师：{{names}}', names=", ".join(sorted(missing)))
+        return msg
+
+    # ---------- D365 → WorkPal ----------
+    def _push(self, o: dict, pilots: list[dict]) -> int:
+        rid, no = o["mcs_serviceorderid"], o.get("mcs_ordernumber") or ""
+        status = int(o.get("mcs_orderstatus") or 0)
+        eng = next((p for p in pilots if p["id"] == o.get("_mcs_engineer_value")), None)
+        if self.db.one("SELECT 1 FROM wp_links WHERE d365_id=?", (rid,)):
+            return 0
+        if status == F.CANCELLED or status >= F.ONSITE_DONE or not eng:
+            return 0
+        if not eng.get("wp_user"):
+            if eng["id"] not in self._warned:
+                self._warned.add(eng["id"])
+                self.log("warn", no, tr('{{name}} 在 WorkPal 里没有账号，没建单', name=eng["name"]))
+            return 0
+        job = self._create_job(o, eng)
+        ref = job.get("job_reference") or ""
+        if not ref:
+            try:
+                ref = ((self.wp.job(job["object_id"]) or {}).get("job") or {}).get("job_reference") or ""
+            except Exception:  # noqa: BLE001 - 只是显示用
+                pass
+        self.db.x("INSERT INTO wp_links(d365_id, order_no, customer, engineer, personnel_id, user_id, wp_job_id, wp_job_ref,"
+                  " wp_user_id, d365_status, d365_status_name) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                  (rid, no, str(o.get("_mcs_customer_value" + FV) or ""), eng["name"], eng["id"], eng["user_id"],
+                   job["object_id"], ref, eng["wp_user"]["id"], status, F.FieldOps.status_name(o)))
+        self.log("ok", no, tr('已在 WorkPal 建单 {{ref}} 并指派给 {{name}}', ref=ref or job["object_id"], name=eng["name"]))
+        return 1
+
+    def _unassign(self, link: dict):
+        try:
+            self.wp.unassign(link["wp_job_id"], link["wp_user_id"])
+        except Exception as e:  # noqa: BLE001
+            self.log("warn", link["order_no"], tr('WorkPal 取消指派失败：{{e}}', e=e))
+
+    def _client(self, o: dict) -> tuple[str, str]:
+        """这单客户在 WorkPal 里的 (组, 客户)：先看记住的；再按 SAP 编号（WorkPal 客户的 client_id）、客户名对；都没有就新建。"""
+        aid = o.get("_mcs_customer_value") or ""
+        known = self.db.one("SELECT * FROM wp_clients WHERE account_id=?", (aid,)) if aid else None
+        if known:
+            return known["wp_group_id"], known["wp_client_id"]
+        acc = self.ops.account(aid) if aid else {}
+        name = acc.get("name") or str(o.get("_mcs_customer_value" + FV) or "") or tr('未知客户')
+        sap = (acc.get("mcs_sapnumber") or "").lstrip("0")
+        clients = self._cached("wp_clients", self.wp.all_clients)
+        hit = next((c for c in clients if sap and (c.get("client_id") or "").strip().lstrip("0") == sap), None)
+        if not hit:
+            same = [c for c in clients if norm_name(c.get("client_name")) == norm_name(name)]
+            hit = same[0] if len(same) == 1 else None
+        if hit:
+            gid, cid = hit["group_id"], hit["object_id"]
+        else:
+            groups = self.wp.contract_groups()
+            want = (self.db.settings().get("wp_new_client_group") or "Direct Customer").lower()
+            g = next((x for x in groups if (x.get("contract_group_name") or "").lower() == want), groups[0] if groups else None)
+            if not g:
+                raise RuntimeError(tr('WorkPal 里没有客户分组'))
+            address = acc.get("address1_composite") or o.get("mcs_equipmentlocation") or name
+            gid, cid = g["object_id"], self.wp.create_client(g["object_id"], name, address, sap)
+            if not cid:
+                raise RuntimeError(tr('WorkPal 新建客户没有返回客户号'))
+            self._cache.pop("wp_clients", None)
+            self.log("warn", o.get("mcs_ordernumber"), tr('WorkPal 里没找到客户「{{name}}」，已新建（SAP {{sap}}），如果其实是已有客户请在 WorkPal 里合并',
+                                                          name=name, sap=sap or "-"))
+        self.db.x("INSERT OR REPLACE INTO wp_clients(account_id, wp_client_id, wp_group_id, name) VALUES(?,?,?,?)",
+                  (aid, cid, gid, name))
+        return gid, cid
+
+    def _site(self, gid: str, cid: str, o: dict) -> str:
+        address = (o.get("mcs_equipmentlocation") or "").strip()
+        sites = self.wp.sites(gid, cid)
+        pc = postcode(address)
+        for s in sites:
+            sa = s.get("site_address") or ""
+            if address and (norm_name(sa) == norm_name(address) or (pc and postcode(sa) == pc)):
+                return s["object_id"]
+        if not address:
+            if sites:
+                return sites[0]["object_id"]
+            address = str(o.get("_mcs_customer_value" + FV) or "Site")
+        return self.wp.create_site(gid, cid, address, o.get("mcs_equipmentcontact1") or "", o.get("mcs_equipmentcontacttel") or "",
+                                   o.get("mcs_latitude"), o.get("mcs_longitude"))
+
+    def _create_job(self, o: dict, eng: dict) -> dict:
+        no = o.get("mcs_ordernumber") or ""
+        # 防重复：WorkPal 里已经有这个订单号的单（上次建好了但没记下来），就直接用
+        for j in self.wp.jobs("open"):
+            if no and (j.get("client_reference") == no or no in (j.get("job_title") or "")):
+                self.log("info", no, tr('WorkPal 里已有这单（{{ref}}），不重复建', ref=j.get("job_reference")))
+                self.wp.assign(j["object_id"], eng["wp_user"]["id"])
+                return j
+        gid, cid = self._client(o)
+        sid = self._site(gid, cid, o)
+        if not sid:
+            raise RuntimeError(tr('WorkPal 里没能建现场地址'))
+        otype = int(o.get("mcs_ordertype") or 0)
+        type_id, prio_id = JOB_TYPE.get(otype, JOB_TYPE_DEFAULT)
+        now = datetime.now(timezone.utc)
+        appt = parse_iso(o.get("mcs_appointmenttime"))
+        rcd = appt if appt and appt > now else now + timedelta(days=1)
+        model, serial = o.get("mcs_equipmentmodel") or "", o.get("mcs_equipmentno") or ""
+        desc = (o.get("mcs_orderdescription") or "").strip()
+        title = " ".join(x for x in (no, model, serial, "-", desc.splitlines()[0][:60] if desc else "") if x).rstrip(" -")
+        lines = [f"D365 {no} · {o.get('mcs_ordertype' + FV) or ''}",
+                 f"Customer: {o.get('_mcs_customer_value' + FV) or ''}",
+                 f"Machine: {model} {serial}".strip(),
+                 f"Contact: {o.get('mcs_equipmentcontact1') or ''} {o.get('mcs_equipmentcontacttel') or ''}".strip(),
+                 f"Address: {o.get('mcs_equipmentlocation') or ''}",
+                 f"Appointment: {uk_local(appt):%d-%m-%Y %H:%M}" if appt else "",
+                 "", desc]
+        job = self.wp.create_job(group_id=gid, client_id=cid, site_id=sid, title=title,
+                                 description="\n".join(x for x in lines if x is not None).strip(), reference=no,
+                                 rcd=uk_local(rcd), start=uk_local(now), end=uk_local(now + timedelta(hours=2)),
+                                 job_type_id=type_id, priority_id=prio_id)
+        self.wp.assign(job["object_id"], eng["wp_user"]["id"])
+        return job
+
+    # ---------- WorkPal → D365 ----------
+    def _pull(self, link: dict) -> int:
+        rid, no = link["d365_id"], link["order_no"]
+        o = self.ops.order(rid)
+        cur = int(o.get("mcs_orderstatus") or 0)
+        if cur == F.CANCELLED:
+            self._unassign(link)
+            self._set_link(rid, state="cancelled", d365_status=cur, d365_status_name=F.FieldOps.status_name(o))
+            self.log("warn", no, tr('D365 已取消这单，已在 WorkPal 取消指派 {{ref}}（工单请在 WorkPal 里删除或关闭）', ref=link["wp_job_ref"]))
+            return 0
+        if o.get("_mcs_engineer_value") and o["_mcs_engineer_value"] != link["personnel_id"]:
+            self._unassign(link)
+            eng = next((p for p in self._pilots if p["id"] == o["_mcs_engineer_value"]), None)
+            if not (eng and eng.get("wp_user")):
+                self._set_link(rid, state="handed_off")
+                self.log("warn", no, tr('D365 改派给了不在试点里的工程师，已在 WorkPal 取消指派，这单不再同步'))
+                return 0
+            self.wp.assign(link["wp_job_id"], eng["wp_user"]["id"])
+            self._set_link(rid, engineer=eng["name"], personnel_id=eng["id"], user_id=eng["user_id"], wp_user_id=eng["wp_user"]["id"])
+            link.update(engineer=eng["name"], personnel_id=eng["id"], user_id=eng["user_id"], wp_user_id=eng["wp_user"]["id"])
+            self.log("ok", no, tr('D365 改派给 {{name}}，WorkPal 已跟着改派', name=eng["name"]))
+        actions = [a for a in self.wp.action_log(link["wp_job_id"]) if int(a.get("id") or 0) > link["last_action_id"]]
+        steps = 0
+        for a in actions:
+            aid = int(a["id"])
+            if a.get("meta_user") != link["wp_user_id"]:  # 办公室的人在 WorkPal 里的操作（建单、指派等）不用写 D365
+                self._set_link(rid, last_action_id=aid)
+                continue
+            when = utc(a.get("timestamp")) or datetime.now(timezone.utc)
+            try:
+                done, cur = self._apply(link, o, cur, int(a.get("action_id") or 0), a, when)
+            except NeedLogin:
+                raise
+            except Exception as e:  # noqa: BLE001 - 停在这一条，下次再试
+                return steps + self._fail(link, tr('「{{what}}」写入 D365 失败：{{e}}', what=a.get("action") or "", e=e))
+            steps += done
+            self._set_link(rid, last_action_id=aid, retries=0, error="", state="open", d365_status=cur)
+            link["last_action_id"] = aid
+        # WorkPal 里工程师点了完成 → D365 现场完工
+        if cur < F.ONSITE_DONE:
+            job = (self.wp.job(link["wp_job_id"]) or {}).get("job") or {}
+            done_at = utc(job.get("completion_timestamp"))
+            if done_at:
+                try:
+                    steps += self._complete(link, cur, done_at)
+                    cur = F.ONSITE_DONE
+                except NeedLogin:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    return steps + self._fail(link, tr('现场完工写入 D365 失败：{{e}}', e=e))
+        o2 = self.ops.order(rid) if steps else o
+        cur = int(o2.get("mcs_orderstatus") or cur)
+        self._set_link(rid, d365_status=cur, d365_status_name=F.FieldOps.status_name(o2),
+                       state="done" if cur >= F.ONSITE_DONE else "open", retries=0, error="")
+        return steps
+
+    def _fail(self, link: dict, msg: str) -> int:
+        n = link["retries"] + 1
+        state = "error" if n >= MAX_RETRIES else "open"
+        self._set_link(link["d365_id"], retries=n, error=msg, state=state)
+        if n == 1 or state == "error":
+            self.log("error", link["order_no"], msg + (tr('（已重试 {{n}} 次，暂停这单，请处理后点「重试」）', n=n) if state == "error" else ""))
+        return 0
+
+    def _step(self, link: dict, status: int, when: datetime, fn, *a, resume: bool = False):
+        fn(link["d365_id"], *a)
+        try:
+            self.ops.backdate(link["d365_id"], status, when, link["user_id"], set_field=not resume)
+        except Exception as e:  # noqa: BLE001 - 状态已经写进去了，只是时间 / 操作人没改成
+            self.log("warn", link["order_no"], tr('状态已写入，但改实际时间 / 操作人失败：{{e}}', e=e))
+        what = tr('恢复维修') if resume else tr(NODE_NAMES.get(status, str(status)))
+        self.log("ok", link["order_no"], tr('{{name}} {{what}}（{{time}}）已写入 D365', name=link["engineer"], what=what,
+                                            time=uk_local(when).strftime("%m-%d %H:%M")))
+
+    def _apply(self, link: dict, o: dict, cur: int, action: int, a: dict, when: datetime) -> tuple[int, int]:
+        """一条 WorkPal 操作记录 → D365。返回（写了几步, 写完后的 D365 状态）。D365 已经在这一步之后的，跳过。"""
+        rid, no = link["d365_id"], link["order_no"]
+        lat, lng = a.get("latitude"), a.get("longitude")
+        n = 0
+        if action == A_RECEIVED:
+            if cur < F.ACCEPTED:
+                self._step(link, F.ACCEPTED, when, self.ops.accept)
+                return 1, F.ACCEPTED
+        elif action == A_TRAVEL_START:
+            if cur < F.ACCEPTED:
+                self._step(link, F.ACCEPTED, when, self.ops.accept)
+                cur, n = F.ACCEPTED, n + 1
+            if cur == F.ACCEPTED:
+                self._step(link, F.DEPARTED, when, self.ops.set_off, lat, lng)
+                return n + 1, F.DEPARTED
+            if cur == F.PAUSE_REPAIR:
+                self.log("info", no, tr('暂停维修后再次出发，D365 保持「暂停维修」，到达后恢复'))
+        elif action in (A_TRAVEL_STOP, A_STARTED):
+            if cur == F.PAUSE_REPAIR:
+                self._step(link, F.ARRIVED, when, self.ops.resume, when, resume=True)
+                return 1, F.ARRIVED
+            if cur < F.DEPARTED:  # 工程师没点出发直接开始作业：D365 要先出发再到达，按同一时间补上
+                if action == A_STARTED:
+                    self.log("warn", no, tr('工程师没点出发就开始作业，D365 按同一时间补上出发和到达'))
+                if cur < F.ACCEPTED:
+                    self._step(link, F.ACCEPTED, when, self.ops.accept)
+                    n += 1
+                self._step(link, F.DEPARTED, when, self.ops.set_off, None, None)
+                cur, n = F.DEPARTED, n + 1
+            if cur == F.DEPARTED:
+                self._step(link, F.ARRIVED, when, self.ops.arrive, None, lat, lng)
+                return n + 1, F.ARRIVED
+        elif action == A_PAUSED:
+            if cur in (F.ARRIVED, 95):
+                reason = int(self.db.settings().get("wp_pause_reason") or 10)
+                self._step(link, F.PAUSE_REPAIR, when, self.ops.pause, reason, when)
+                return 1, F.PAUSE_REPAIR
+        elif action == A_NOTE and (a.get("related_id") or "").startswith("NOT-"):
+            note = self.wp.note(a["related_id"])
+            text = (note.get("note") or "").strip()
+            title = a.get("note_title") or ""
+            if HOURS_NOTE.search(title):
+                m = NUMBER.search(text)
+                if m:
+                    self._set_link(rid, hours=float(m.group()))
+            if text:
+                self.ops.add_progress(rid, f"[WorkPal] {title}: {text}" if title else f"[WorkPal] {text}", when)
+                self.log("ok", no, tr('{{name}} 的备注「{{title}}」已写入 D365 处理进度', name=link["engineer"], title=title or text[:20]))
+                return 1, cur
+        return n, cur
+
+    def _complete(self, link: dict, cur: int, when: datetime) -> int:
+        n = 0
+        if cur == F.PAUSE_REPAIR:
+            self._step(link, F.ARRIVED, when, self.ops.resume, when, resume=True)
+            cur, n = F.ARRIVED, 1
+        if cur < F.ARRIVED:
+            raise RuntimeError(tr('D365 还没到「已到达」（现在是 {{s}}），先要有出发和到达', s=tr(NODE_NAMES.get(cur, str(cur)))))
+        hours = self.db.one("SELECT hours FROM wp_links WHERE d365_id=?", (link["d365_id"],))["hours"]
+        self._step(link, F.ONSITE_DONE, when, self.ops.complete, hours)
+        return n + 1
+
+    # ---------- 界面操作 ----------
+    def retry(self, d365_id: str):
+        self._set_link(d365_id, state="open", retries=0, error="")
+        self.start()
+
+    def stop_link(self, d365_id: str):
+        self._set_link(d365_id, state="handed_off")

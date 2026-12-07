@@ -8,7 +8,7 @@ import os
 import threading
 import time
 import webbrowser
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from .i18n import join, tr
 import patchload
@@ -23,6 +23,9 @@ from .iwms import Iwms
 from .sis import Sis
 from .udesk import SOURCE_CHANNELS, Udesk
 from .updater import Updater
+from .workpal import WorkPal
+from .wpsync import WpSync
+from . import autostart
 from .version import __version__
 
 RISK_OPEN = ("overdue", "soon", "plan_late")
@@ -52,6 +55,8 @@ class Api:
         self._iwms = Iwms(self._browser, self._db.settings, self._db.set_raw_setting)
         self._gsc = Gsc(self._browser, self._db.settings, self._db.set_raw_setting)
         self._sync = Syncer(self._db, self._d365)
+        self._wp = WorkPal(self._browser, self._db.settings, self._db.set_raw_setting)
+        self._wpsync = WpSync(self._db, self._d365, self._wp)
         self._updater = Updater(self._db.settings)
         self._updater.cleanup_old()
         self._update_result = self._updater.pop_result()  # 上次在线更新的结果，界面提示一次
@@ -131,6 +136,11 @@ class Api:
         return {"ok": True}
 
     def save_settings(self, data):
+        if data.get("wp_enabled") and not self._db.settings().get("wp_since"):
+            # 第一次启用 WorkPal 同步：只管从现在起派工的新单
+            data["wp_since"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if "autostart" in data:
+            autostart.set_enabled(bool(data["autostart"]))
         self._db.save_settings(data)
         return self._public_settings()
 
@@ -139,6 +149,9 @@ class Api:
         s = self._db.settings()
         s.pop("iwms_token", None)
         s.pop("gsc_token", None)
+        s.pop("wp_token", None)
+        s.pop("wp_refresh_token", None)
+        s["autostart_supported"] = autostart.supported()
         return s
 
     # ---------- 人员 ----------
@@ -372,6 +385,46 @@ class Api:
             return self._gsc.login()
         except NeedLogin as e:
             raise RuntimeError(str(e)) from e
+
+    # ---------- WorkPal 同步 ----------
+    def wp_login(self):
+        """弹出浏览器窗口让用户登录 WorkPal，登录后窗口自动关闭，之后 token 自动续期。"""
+        try:
+            r = self._wp.login()
+        except NeedLogin as e:
+            raise RuntimeError(str(e)) from e
+        self._wpsync.state["need_login"] = ""
+        return r
+
+    def wp_state(self):
+        st = {k: v for k, v in self._wpsync.state.items() if not k.startswith("_")}
+        st["links"] = self._wpsync.links()
+        st["log"] = self._wpsync.logs()
+        return st
+
+    def wp_run_now(self):
+        if not self._db.settings().get("wp_enabled"):
+            raise RuntimeError(tr('先在下面打开「启用 WorkPal 同步」'))
+        return {"started": self._wpsync.start()}
+
+    def wp_retry(self, d365_id):
+        self._wpsync.retry(d365_id)
+        return self.wp_state()
+
+    def wp_stop_link(self, d365_id):
+        self._wpsync.stop_link(d365_id)
+        return self.wp_state()
+
+    def quit_app(self):
+        """「退出程序」：后台常驻时关窗口不退出，要从这里退。"""
+        self._quitting = True
+
+        def bye():
+            time.sleep(0.5)
+            self.shutdown()
+            os._exit(0)
+        threading.Thread(target=bye, daemon=True).start()
+        return {"ok": True}
 
     def sis_login(self):
         """弹出浏览器窗口让用户登录 SIS（有验证码，需要本人操作），登录后窗口自动关闭。"""
@@ -628,6 +681,9 @@ class Api:
                         else tr('未登录或登录已过期（SIS 登录 12 小时有效）')}
             if site == "gsc":
                 s = self._gsc.status()
+                return {"ok": s["logged_in"], "message": tr('已登录') if s["logged_in"] else tr('未登录或登录已过期')}
+            if site == "wp":
+                s = self._wp.status()
                 return {"ok": s["logged_in"], "message": tr('已登录') if s["logged_in"] else tr('未登录或登录已过期')}
             if site == "iwms":
                 s = self._iwms.status()

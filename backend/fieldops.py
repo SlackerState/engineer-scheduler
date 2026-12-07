@@ -1,0 +1,152 @@
+"""在 D365 里替工程师推进服务订单状态（接收、出发、到达、暂停维修、恢复、现场完工），给 WorkPal 同步用。
+
+做法照 D365 服务订单表单上的按钮（mcs_/Scripts/Service/ServiceOrder/mcs_serviceorder.js 和它打开的地图页）：
+  接收      AcceptOrder：PATCH mcs_orderstatus = 70（已接收），mcs_triggeredby = "UserAccept"
+  出发      NavigationPreview.html 的 handleSetOff：PATCH mcs_orderstatus = 75（已出发）+ mcs_travelmode（30 自驾）、起点经纬度
+  到达      Navigation.html 的 handleArrived：PATCH mcs_orderstatus = 90（已到达）+ mcs_arrivaltype = 20（手动到达）、
+            mcs_servicemileage（公里）、经纬度（离设备 0.5 公里内时）
+  暂停维修  PauseRepair：PATCH mcs_orderstatus = 96 + mcs_repairpausereason，另建 mcs_servicepauserecord（mcs_pausetype 20、mcs_pausetime）
+  恢复维修  RecoveryRepair：PATCH mcs_orderstatus = 90，暂停记录写 mcs_continuetime
+  现场完工  FieldServiceCompleteDo2：调 Service_FieldServiceCompleteApi(OrderId)；之前要求当前工作小时 / 行驶里程 / 方量至少填一项
+这些动作由 D365 按服务器时间记节点时间、状态变更记录（mcs_serviceorderstatuschangerecord）的操作人记成当前登录的人。
+WorkPal 同步是事后补写，所以写完再把工单上的节点时间改成工程师在 WorkPal 里实际操作的时间，
+把刚生成的状态变更记录的操作人（mcs_operator，systemuser）改成工程师、变更时间（mcs_changetime）改成实际时间。
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
+
+from .i18n import tr
+from .d365 import D365, ENTITY_SET, FV
+
+ACCEPTED, DEPARTED, ARRIVED, PAUSE_REPAIR, ONSITE_DONE = 70, 75, 90, 96, 100
+CANCELLED = 15
+TRAVEL_SELF_DRIVE = 30
+ARRIVAL_MANUAL = 20
+PAUSE_TYPE = 20
+# 节点 → 工单上记这个节点时间的字段
+TIME_FIELD = {ACCEPTED: "mcs_acceptancedate", DEPARTED: "mcs_setofftime", ARRIVED: "mcs_actualarrivaldate",
+              PAUSE_REPAIR: "mcs_pausetime", ONSITE_DONE: "mcs_onsitecompletiondate"}
+HOURS_FIELDS = ("mcs_currentoperatinghours", "mcs_currentdrivingmileage", "mcs_currentoperatingvolume")
+
+ORDER_SELECT = ("mcs_serviceorderid,mcs_ordernumber,mcs_orderstatus,mcs_ordertype,_mcs_engineer_value,_mcs_customer_value,"
+                "mcs_equipmentno,mcs_equipmentmodel,mcs_orderdescription,mcs_equipmentlocation,mcs_equipmentcontact1,"
+                "mcs_equipmentcontacttel,mcs_appointmenttime,mcs_dispatchdate,mcs_latitude,mcs_longitude,createdon,"
+                + ",".join(HOURS_FIELDS))
+
+
+def iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class FieldOps:
+    def __init__(self, d365: D365):
+        self.d = d365
+
+    def _get(self, path: str) -> dict:
+        return self.d.browser.fetch_json(self.d.base, self.d._api(path))
+
+    def _patch(self, path: str, body: dict):
+        self.d.browser.fetch_json(self.d.base, self.d._api(path), method="PATCH", body=body, headers={"If-Match": "*"})
+
+    def _post(self, path: str, body: dict) -> dict:
+        return self.d.browser.fetch_json(self.d.base, self.d._api(path), method="POST", body=body,
+                                         headers={"Prefer": "return=representation"})
+
+    # ---------- 查 ----------
+    def personnel(self, names: list[str]) -> list[dict]:
+        """按名字找 D365 人员（mcs_personnel），带对应的系统用户：[{id, name, user_id}]。名字两个词前后颠倒也算。"""
+        out = []
+        for n in names:
+            words = n.split()
+            flt = " and ".join(f"contains(mcs_name,'{w.replace(chr(39), chr(39) * 2)}')" for w in words)
+            rows = self.d.get_all(f"mcs_personnels?$select=mcs_name,mcs_personnelid,_mcs_systemuserid_value"
+                                  f"&$filter={quote('statecode eq 0 and ' + flt)}")
+            for r in rows:
+                clean = " ".join(r.get("mcs_name", "").replace("#", " ").split())
+                if sorted(clean.lower().split()) == sorted(x.lower() for x in words):
+                    out.append({"id": r["mcs_personnelid"], "name": clean, "user_id": r.get("_mcs_systemuserid_value") or ""})
+                    break
+        return out
+
+    def orders_for(self, personnel_ids: list[str], since: datetime) -> list[dict]:
+        """派给这些工程师、在 since 之后派工的服务订单（不分状态，已取消的也要，用来撤 WorkPal 的单）。"""
+        if not personnel_ids:
+            return []
+        who = " or ".join(f"_mcs_engineer_value eq {p}" for p in personnel_ids)
+        flt = f"({who}) and mcs_dispatchdate ge {iso(since)}"
+        return self.d.get_all(f"{ENTITY_SET}?$select={ORDER_SELECT}&$filter={quote(flt)}&$orderby=mcs_dispatchdate asc")
+
+    def order(self, rid: str) -> dict:
+        return self._get(f"{ENTITY_SET}({rid})?$select={ORDER_SELECT}")
+
+    def account(self, aid: str) -> dict:
+        return self._get(f"accounts({aid})?$select=name,mcs_sapnumber,address1_composite,address1_postalcode")
+
+    # ---------- 状态动作 ----------
+    def accept(self, rid: str):
+        self._patch(f"{ENTITY_SET}({rid})", {"mcs_orderstatus": ACCEPTED, "mcs_triggeredby": "UserAccept"})
+
+    def set_off(self, rid: str, lat=None, lng=None):
+        body = {"mcs_orderstatus": DEPARTED, "mcs_travelmode": TRAVEL_SELF_DRIVE}
+        if lat is not None and lng is not None:
+            body.update(mcs_startlatitude=lat, mcs_startlongitude=lng)
+        self._patch(f"{ENTITY_SET}({rid})", body)
+
+    def arrive(self, rid: str, km: float | None = None, lat=None, lng=None):
+        body = {"mcs_orderstatus": ARRIVED, "mcs_arrivaltype": ARRIVAL_MANUAL}
+        if km is not None:
+            body["mcs_servicemileage"] = round(km, 2)
+        if lat is not None and lng is not None:
+            body.update(mcs_latitude=lat, mcs_longitude=lng)
+        self._patch(f"{ENTITY_SET}({rid})", body)
+
+    def pause(self, rid: str, reason: int, when: datetime):
+        self._patch(f"{ENTITY_SET}({rid})", {"mcs_orderstatus": PAUSE_REPAIR, "mcs_repairpausereason": reason})
+        self._post("mcs_servicepauserecords", {"mcs_repairpausereason": reason, "mcs_pausetype": PAUSE_TYPE,
+                                               "mcs_pausetime": iso(when),
+                                               "mcs_serviceorderid@odata.bind": f"/{ENTITY_SET}({rid})"})
+
+    def resume(self, rid: str, when: datetime):
+        self._patch(f"{ENTITY_SET}({rid})", {"mcs_orderstatus": ARRIVED})
+        rows = self.d.get_all(f"mcs_servicepauserecords?$select=mcs_servicepauserecordid,mcs_continuetime"
+                              f"&$filter={quote(f'_mcs_serviceorderid_value eq {rid}')}&$orderby=createdon desc&$top=1")
+        if rows and not rows[0].get("mcs_continuetime"):
+            self._patch(f"mcs_servicepauserecords({rows[0]['mcs_servicepauserecordid']})", {"mcs_continuetime": iso(when)})
+
+    def complete(self, rid: str, hours: float | None = None):
+        o = self.order(rid)
+        if not any(o.get(k) for k in HOURS_FIELDS):
+            if hours is None:
+                raise RuntimeError(tr('现场完工要先填当前工作小时（D365 规定工作小时 / 行驶里程 / 方量至少填一项），'
+                                      'WorkPal 里没找到，请工程师在 WorkPal 加一条标题含 Hours 的备注写上小时数'))
+            self._patch(f"{ENTITY_SET}({rid})", {"mcs_currentoperatinghours": hours})
+        self.d._action("Service_FieldServiceCompleteApi", {"OrderId": rid})
+
+    def add_progress(self, rid: str, text: str, when: datetime):
+        self._post("mcs_serviceorderprocessingprogresses", {"mcs_processingprogress": text[:2000], "mcs_processingtime": iso(when),
+                                                            "mcs_serviceorder@odata.bind": f"/{ENTITY_SET}({rid})"})
+
+    # ---------- 事后补：实际时间 + 工程师 ----------
+    def backdate(self, rid: str, status: int, when: datetime, user_id: str, set_field: bool = True):
+        """把工单上这个节点的时间改成实际时间；最近生成的这一状态的变更记录，操作人改成工程师、变更时间改成实际时间。
+        set_field=False 只改变更记录（恢复维修也是回到「已到达」，不能把第一次到达的时间改掉）。
+        D365 的插件 / 中间件有时过几秒才生成记录，这里只找最近 10 分钟内的。"""
+        field = TIME_FIELD.get(status) if set_field else None
+        if field:
+            self._patch(f"{ENTITY_SET}({rid})", {field: iso(when)})
+        since = iso(datetime.now(timezone.utc) - timedelta(minutes=10))
+        rows = self.d.get_all(f"mcs_serviceorderstatuschangerecords?$select=mcs_serviceorderstatuschangerecordid"
+                              f"&$filter={quote(f'_mcs_serviceorder_value eq {rid} and mcs_orderstatus eq {status} and createdon ge {since}')}"
+                              f"&$orderby=createdon desc&$top=1")
+        if rows:
+            body = {"mcs_changetime": iso(when)}
+            if user_id:
+                body["mcs_operator@odata.bind"] = f"/systemusers({user_id})"
+            self._patch(f"mcs_serviceorderstatuschangerecords({rows[0]['mcs_serviceorderstatuschangerecordid']})", body)
+        return bool(rows)
+
+    @staticmethod
+    def status_name(o: dict) -> str:
+        return str(o.get("mcs_orderstatus" + FV) or o.get("mcs_orderstatus") or "")

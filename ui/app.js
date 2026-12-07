@@ -167,7 +167,7 @@ function show(view) {
   S.view = view;
   $$('#nav a').forEach(a => a.classList.toggle('on', a.dataset.view === view));
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + view));
-  ({orders: loadOrders, search: loadSearch, schedule: loadSchedule, workload: loadWorkload, today: loadToday, quick: loadQuick, parts: loadParts,
+  ({orders: loadOrders, search: loadSearch, schedule: loadSchedule, workload: loadWorkload, today: loadToday, quick: loadQuick, wp: loadWp, parts: loadParts,
     people: loadPeople, settings: loadSettings})[view]();
 }
 
@@ -2116,6 +2116,7 @@ async function loadSettings() {
   checkSite('iwms');
   checkSite('sis');
   checkSite('gsc');
+  checkSite('wp');
 }
 
 async function saveSettings(e) {
@@ -2141,6 +2142,7 @@ const SITES = [
   {key: 'iwms', name: 'iWMS', use: '查英国各仓的配件库存和库位', hint: '三一统一登录，约 24 小时有效；登录后自动切到「海外iWMS查询」角色'},
   {key: 'sis', name: 'SIS', use: '查配件图片', hint: '账号 + 验证码，12 小时有效'},
   {key: 'gsc', name: 'GSC', use: '维修三快（GSC 指挥中心的维修调度）', hint: '三一统一登录'},
+  {key: 'wp', name: 'WorkPal', use: 'WorkPal 同步（工程师只用 WorkPal）', hint: 'WorkPal 账号密码；登录后自动续期'},
 ];
 
 function renderSites() {
@@ -2192,6 +2194,69 @@ async function loginSite(key) {
   b.disabled = false; b.textContent = label;
   if (r && r.logged_in) toast(t('{{what}} 已登录', {what: SITES.find(s => s.key === key).name}));
   checkSite(key);
+}
+
+// ======================= WorkPal 同步 =======================
+const WP_STATE = {open: '同步中', done: '已完工', cancelled: '已取消', handed_off: '已停止', error: '出错暂停'};
+let wpTimer;
+
+async function loadWp() {
+  const st = await safe(() => api('wp_state'));
+  if (!st) return;
+  renderWp(st);
+  const f = $('#wp-form'), set = (await api('bootstrap')).settings;
+  if (!f.dataset.filled) {
+    for (const el of f.elements) {
+      if (!el.name || !(el.name in set)) continue;
+      if (el.type === 'checkbox') el.checked = !!set[el.name]; else el.value = set[el.name];
+    }
+    $('#wp-autostart').hidden = !set.autostart_supported;
+    f.dataset.filled = '1';
+  }
+  clearTimeout(wpTimer);
+  wpTimer = setTimeout(() => S.view === 'wp' && loadWp(), st.running ? 2000 : 15000);
+}
+
+function renderWp(st) {
+  const errors = st.links.filter(x => x.state === 'error').length;
+  $('#wp-badge').hidden = !errors; $('#wp-badge').textContent = errors;
+  $('#wp-run').disabled = st.running;
+  $('#wp-msg').textContent = st.running ? t('同步中…') : (st.last_run ? st.last_run.slice(5, 16) + ' ' : '') + (st.message || '');
+  const box = $('#wp-login');
+  if (st.need_login === 'WorkPal') loginPrompt(box, 'WorkPal', 'wp_login', t('WorkPal 账号密码'), () => { api('wp_run_now').catch(() => 0); loadWp(); });
+  else if (st.need_login === 'D365') box.innerHTML = `<div class="check warn-box">${esc(t('D365 未登录或登录已过期，WorkPal 同步暂停。请到「设置 → 系统登录」登录 D365。'))}</div>`;
+  else box.innerHTML = '';
+  $('#wp-table').innerHTML = st.links.length ? `<thead><tr><th>${t('D365 订单号')}</th><th>${t('WorkPal 工单')}</th><th>${t('工程师')}</th>
+    <th>${t('客户')}</th><th>${t('D365 状态')}</th><th>${t('同步')}</th><th>${t('更新时间')}</th><th></th></tr></thead><tbody>` + st.links.map(x => `
+    <tr><td class="mono nowrap">${esc(x.order_no)}</td><td class="mono nowrap">${esc(x.wp_job_ref || '')}</td>
+      <td class="nowrap">${esc(x.engineer)}</td><td class="cust"><div class="clamp" title="${esc(x.customer)}">${esc(x.customer)}</div></td>
+      <td class="nowrap">${esc(x.d365_status_name || '')}</td>
+      <td><span class="badge wp-state-${esc(x.state)}">${esc(t(WP_STATE[x.state] || x.state))}</span>${x.error ? `<div class="muted small wrap" data-raw>${esc(x.error)}</div>` : ''}</td>
+      <td class="nowrap small">${esc((x.updated_at || '').slice(5, 16))}</td>
+      <td class="nowrap">${x.state === 'error' ? `<button data-wp-retry="${esc(x.d365_id)}">${t('重试')}</button>` : ''}${
+        x.state === 'open' || x.state === 'error' ? `<button data-wp-stop="${esc(x.d365_id)}" title="${esc(t('这单不再同步，之后在 D365 里自己处理'))}">${t('停止同步')}</button>` : ''}</td></tr>`).join('') + '</tbody>'
+    : `<tr><td class="empty">${ic('arrows-exchange')}${t('还没有同步的单。启用同步后，D365 派给试点工程师的新单会出现在这里。')}</td></tr>`;
+  const lv = {ok: '✓', warn: '!', error: '✗', info: '·'};
+  $('#wp-log').innerHTML = st.log.map(l => `<div class="lv-${esc(l.level)}">${esc(l.at.slice(5, 16))} ${lv[l.level] || ''} ${
+    l.order_no ? `<b>${esc(l.order_no)}</b> ` : ''}${esc(l.msg)}</div>`).join('') || esc(t('（暂无）'));
+}
+
+async function saveWp(e) {
+  e.preventDefault();
+  const data = {};
+  for (const el of e.target.elements) {
+    if (!el.name || (el.closest('[hidden]'))) continue;
+    data[el.name] = el.type === 'checkbox' ? el.checked : (el.type === 'number' || el.name === 'wp_pause_reason') ? Number(el.value) : el.value.trim();
+  }
+  await safe(async () => { S.boot.settings = await api('save_settings', data); toast(t('设置已保存')); loadWp(); });
+}
+
+async function wpAction(e) {
+  const r = e.target.closest('[data-wp-retry]'), s = e.target.closest('[data-wp-stop]');
+  if (r) { const st = await safe(() => api('wp_retry', r.dataset.wpRetry)); if (st) renderWp(st); }
+  if (s && confirm(t('这单不再同步，之后工程师在 WorkPal 里的操作不会写进 D365。确定？'))) {
+    const st = await safe(() => api('wp_stop_link', s.dataset.wpStop)); if (st) renderWp(st);
+  }
 }
 
 // ======================= 同步 =======================
@@ -2342,6 +2407,12 @@ async function init() {
   $('#p-tabs').onclick = e => { const b = e.target.closest('[data-tab]'); if (b) { S.partsTab = b.dataset.tab; loadParts(); } };
   $('#b-email').onclick = openBorrowEmail;
   $('#q-refresh').onclick = loadQuick;
+  // WorkPal 同步
+  $('#wp-run').onclick = async () => { if (await safe(() => api('wp_run_now'))) setTimeout(loadWp, 500); };
+  $('#wp-open').onclick = () => api('open_url', (S.boot && S.boot.settings.wp_url) || 'https://sanygroup.workpal.cloud');
+  $('#wp-form').onsubmit = saveWp;
+  $('#wp-table').onclick = wpAction;
+  $('#wp-quit').onclick = () => confirm(t('退出后不再同步 WorkPal，直到再次打开软件。确定退出？')) && api('quit_app').then(() => window.close());
   $('#q-open').onclick = () => api('open_url', 'https://bop-gsc.sanyglobal.com/dispath-center/scheduling-overview');
   $('#q-nodes').onclick = e => {
     const c = e.target.closest('[data-node]'); if (!c) return;

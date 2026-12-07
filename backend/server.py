@@ -11,6 +11,7 @@ from pathlib import Path
 from .api import Api, call
 
 BLOCKED = {"shutdown"}
+INSTANCE_TAG = b"engineer-scheduler"
 
 
 def serve(api: Api, ui_dir: Path, host: str = "127.0.0.1", port: int = 8765, background: bool = False):
@@ -35,6 +36,8 @@ def serve(api: Api, ui_dir: Path, host: str = "127.0.0.1", port: int = 8765, bac
         def do_GET(self):
             if self.path.startswith("/__ping"):  # 页面心跳：窗口还开着
                 return self._send(200, b"ok", "text/plain")
+            if self.path.startswith("/__instance"):  # 再次打开程序时，确认这个端口上是已在运行的本程序
+                return self._send(200, INSTANCE_TAG, "text/plain")
             rel = self.path.split("?")[0].lstrip("/") or "index.html"
             f = (ui_dir / rel).resolve()
             if ui_dir.resolve() not in f.parents or not f.is_file():

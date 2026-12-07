@@ -23,6 +23,7 @@
     <a data-view="search"><svg class="ic"><use href="#i-search"/></svg><span>查工单</span></a>
     <a data-view="today"><svg class="ic"><use href="#i-calendar-event"/></svg><span>今日查询</span></a>
     <a data-view="quick"><svg class="ic"><use href="#i-bolt"/></svg><span>维修三快</span></a>
+    <a data-view="wp"><svg class="ic"><use href="#i-arrows-exchange"/></svg><span>WorkPal 同步</span><span id="wp-badge" class="nav-badge" hidden></span></a>
     <div class="nav-group">安排</div>
     <a data-view="schedule"><svg class="ic"><use href="#i-calendar-week"/></svg><span>排班表</span></a>
     <a data-view="workload"><svg class="ic"><use href="#i-chart-bar"/></svg><span>工作量</span></a>
@@ -161,6 +162,41 @@
   <div class="q-nodes" id="q-nodes"></div>
   <div class="row chips" id="q-chips"></div>
   <div class="table-wrap"><table class="grid" id="q-table"></table></div>
+</section>
+
+<section id="v-wp" class="view">
+  <header class="bar">
+    <h1>WorkPal 同步</h1>
+    <div class="tools"><span id="wp-msg" class="muted small"></span>
+      <button id="wp-run"><svg class="ic"><use href="#i-refresh"/></svg>立即同步</button>
+      <button id="wp-open" title="在浏览器里打开 WorkPal"><svg class="ic"><use href="#i-external-link"/></svg>打开 WorkPal</button></div>
+  </header>
+  <details class="help"><summary><svg class="ic sm"><use href="#i-info-circle"/></svg>说明</summary>
+    <p>试点工程师只用 WorkPal：D365 派给他们的新单，软件自动在 WorkPal 建单（Client Reference 是 D365 订单号）并指派；工程师在 WorkPal 里点接收、开始 / 停止出发、开始作业、暂停、加备注、完成，软件按顺序写进 D365（接收、出发、到达、暂停维修 / 恢复、处理进度、现场完工），节点时间改成工程师实际操作的时间，操作人改成工程师。</p>
+    <p>电脑没开的时候不要紧：下次运行时按顺序补上。要一直同步，把软件放在常开的电脑（服务器）上，打开下面的「关掉窗口后继续在后台运行」和「Windows 登录后自动在后台启动」。</p>
+    <p>现场完工需要「当前工作小时」：请工程师在 WorkPal 里加一条标题含 Hours 的备注，内容写小时数（如 Hours: 1234）。</p></details>
+  <div id="wp-login"></div>
+  <div class="table-wrap"><table class="grid" id="wp-table"></table></div>
+  <div class="cards">
+    <form class="card form" id="wp-form">
+      <h2>同步设置</h2>
+      <label class="chk"><input name="wp_enabled" type="checkbox"> 启用 WorkPal 同步（只同步启用之后派工的单）</label>
+      <label>试点工程师（D365 里的名字，多个用逗号）<input name="wp_engineers" placeholder="Lee Ryan"></label>
+      <label>每隔多少秒查一次<input name="wp_interval_sec" type="number" min="30"></label>
+      <label>WorkPal 暂停 → D365 暂停维修原因<select name="wp_pause_reason" data-plain>
+        <option value="10">等待配件（三一供应）</option><option value="40">等待配件（客户自购）</option>
+        <option value="20">技术支持</option><option value="30">客户原因</option></select></label>
+      <label>WorkPal 里对不上的客户，新建到这个客户分组<input name="wp_new_client_group"></label>
+      <label class="chk"><input name="keep_running" type="checkbox"> 关掉窗口后继续在后台运行（再打开软件会连回来）</label>
+      <label class="chk" id="wp-autostart"><input name="autostart" type="checkbox"> Windows 登录后自动在后台启动</label>
+      <div class="row"><button class="primary" type="submit">保存设置</button>
+        <button type="button" id="wp-quit" style="margin-left:auto" title="后台运行时关窗口不会退出，要从这里退出">退出程序</button></div>
+    </form>
+    <div class="card">
+      <h2>同步日志</h2>
+      <div id="wp-log" class="log wp-log"></div>
+    </div>
+  </div>
 </section>
 
 <section id="v-parts" class="view">

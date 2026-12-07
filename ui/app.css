@@ -412,3 +412,13 @@ td.st-blank { color: var(--muted); }
 .node-gap::before { content: "→ "; }
 .node-sum { gap: 16px; flex-wrap: wrap; }
 .warn-text { color: var(--warn); }
+
+/* WorkPal 同步 */
+.wp-log { max-height: 420px; }
+.wp-log div { padding: 1px 0; }
+.wp-log .lv-ok { color: var(--good); }
+.wp-log .lv-warn { color: var(--warn); }
+.wp-log .lv-error { color: var(--bad); }
+.wp-state-open { background: var(--good-soft); color: var(--good); border-color: var(--good-line); }
+.wp-state-error { background: var(--bad-soft); color: var(--bad); border-color: var(--bad-line); }
+.wp-state-done, .wp-state-cancelled, .wp-state-handed_off { background: var(--surface-2); color: var(--muted); }
