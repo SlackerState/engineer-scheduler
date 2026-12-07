@@ -21,7 +21,7 @@ from .browser import NeedLogin
 from .d365 import FV, NODE_NAMES
 from .db import DB
 from . import fieldops as F
-from .workpal import (A_FILE, A_TRAVEL_RESUME, A_NOTE, A_PAUSED, A_RECEIVED, A_STARTED, A_TRAVEL_START, A_TRAVEL_STOP, WorkPal, norm_name,
+from .workpal import (A_FILE, A_TRAVEL_RESUME, A_NOTE, A_NOTE_EDIT, A_PAUSED, A_RECEIVED, A_STARTED, A_TRAVEL_START, A_TRAVEL_STOP, WorkPal, norm_name,
                       postcode, uk_local, utc)
 
 SCHEMA = """
@@ -88,8 +88,16 @@ CACHE_SECONDS = 30 * 60
 #   召请（维修 30）→ VOR / VOR；保养 80 → Routine Maintenance / Routine；开机 20、交机 50 → Machine PDI / Routine
 JOB_TYPE = {30: ("1", "2"), 80: ("2", "1"), 20: ("8", "1"), 50: ("8", "1")}
 JOB_TYPE_DEFAULT = ("2", "1")
-HOURS_NOTE = re.compile(r"hour|hrs|小时", re.I)
-NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# 备注内容里的当前工作小时：「Hours: 1234」「Hours 1234.5」「Hrs 1234」「Hour meter 1234」（WorkPal 没有 Hours 这种备注类型）
+_NUM = r"(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"  # 1234、1234.5、2,500
+HOURS_IN_NOTE = re.compile(r"\b(?:machine\s+)?(?:hours?|hrs?|hour\s*meter|hourmeter)\b\s*(?:reading)?\s*[:=\-]?\s*" + _NUM
+                           + r"|工作小时\s*[:：]?\s*" + _NUM, re.I)
+NOTE_TYPE = re.compile(r"(?:added|edited) an? (.+?) note", re.I)  # 操作记录「Lee Ryan added a Van Mileage note.」里的备注类型
+
+
+def note_hours(text: str) -> float | None:
+    m = HOURS_IN_NOTE.search(text or "")
+    return float((m.group(1) or m.group(2)).replace(",", "")) if m else None
 
 
 # 工程师在 WorkPal 给照片写的说明 → D365 工单附件的类型（D365 附件页的分类）；对不上的算「其他照片」
@@ -547,14 +555,14 @@ class WpSync:
                 reason = int(self.db.settings().get("wp_pause_reason") or 10)
                 self._step(link, F.PAUSE_REPAIR, when, self.ops.pause, reason, when)
                 return 1, F.PAUSE_REPAIR
-        elif action == A_NOTE and (a.get("related_id") or "").startswith("NOT-"):
+        elif action in (A_NOTE, A_NOTE_EDIT) and (a.get("related_id") or "").startswith("NOT-"):
             note = self.wp.note(a["related_id"])
             text = (note.get("note") or "").strip()
-            title = a.get("note_title") or ""
-            if HOURS_NOTE.search(title):
-                m = NUMBER.search(text)
-                if m:
-                    self._set_link(rid, hours=float(m.group()))
+            m = NOTE_TYPE.search(a.get("action") or "")
+            title = (m.group(1).strip() if m else "") + (" (edited)" if action == A_NOTE_EDIT else "")
+            hours = note_hours(text)
+            if hours is not None:
+                self._set_link(rid, hours=hours)
             if text:
                 self.ops.add_progress(rid, f"[WorkPal] {title}: {text}" if title else f"[WorkPal] {text}", when)
                 self.log("ok", no, tr('{{name}} 的备注「{{title}}」已写入 D365 处理进度', name=link["engineer"], title=title or text[:20]))

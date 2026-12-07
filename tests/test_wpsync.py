@@ -109,7 +109,7 @@ class Pull(unittest.TestCase):
 
     def test_full_visit_in_order(self):
         log = [act(1, 23, OFFICE_WP), act(2, 69), act(3, 74), act(4, 76), act(5, 255), act(6, 74), act(7, 76),
-               act(8, 27, related_id="NOT-1", note_title="Hours"), act(9, 72)]
+               act(8, 27, related_id="NOT-1", action="Lee Ryan added a General note."), act(9, 72)]
         self.sync.wp = FakeWp(log, done_ts=str(T0 + 6000))
         self.sync._pull(self.link())
         self.assertEqual([c[0] for c in self.ops.calls],
@@ -166,6 +166,21 @@ class Pull(unittest.TestCase):
         self.sync._pull(self.link())
         self.assertEqual(len(self.sync.wp.notes), 2)
         self.assertIn("approved, sent to warehouse (request JL001, ERP 4900012)", self.sync.wp.notes[1])
+
+    def test_note_type_edits_and_hours_from_text(self):
+        from backend.wpsync import note_hours
+        self.assertEqual(note_hours("Hours: 1234"), 1234)
+        self.assertEqual(note_hours("Machine hours 2,500"), 2500)
+        self.assertEqual(note_hours("Hrs 2500.5, all ok"), 2500.5)
+        self.assertEqual(note_hours("工作小时：3456"), 3456)
+        self.assertEqual(note_hours("Hour meter reading 812"), 812)
+        self.assertIsNone(note_hours("Replaced 2 filters, 3 hours on site"))  # 「3 hours」是数字在前，不算
+        self.sync.wp = FakeWp([act(2, 27, related_id="NOT-1", action="Lee Ryan added a Van Mileage note."),
+                               act(3, 28, related_id="NOT-1", action="Lee Ryan edited a Van Mileage note.")])
+        self.sync._pull(self.link())
+        self.assertEqual([c for c in self.ops.calls if c[0] == "progress"],
+                         [("progress", "[WorkPal] Van Mileage: Hours 1234.5"), ("progress", "[WorkPal] Van Mileage (edited): Hours 1234.5")])
+        self.assertEqual(self.link()["hours"], 1234.5)
 
     def test_catches_up_only_new_actions(self):
         self.sync.wp = FakeWp([act(2, 69)])

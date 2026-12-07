@@ -39,6 +39,7 @@ REFRESH_LEEWAY = 5 * 60  # 秒：离过期不到 5 分钟就先续期（同网�
 A_ASSIGNED, A_RECEIVED, A_TRAVEL_START, A_TRAVEL_STOP, A_STARTED, A_PAUSED, A_NOTE, A_FORM = 23, 69, 74, 76, 72, 255, 27, 3
 A_FILE = 8              # 上传照片 / 文件（related_id 是 DOC-…，说明在 title）
 A_TRAVEL_RESUME = 75    # 继续出发（暂停出发后）
+A_NOTE_EDIT = 28        # 改了一条备注（related_id 同一个 NOT-…）
 
 POSTCODE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b", re.I)
 _NAME_NOISE = re.compile(r"\b(ltd|limited|plc|llp|uk|the|co|company|group)\b|\(.*?\)|[^a-z0-9 ]")
