@@ -23,6 +23,7 @@ from . import net
 from .d365 import D365, ENTITY_SET, FV
 
 ACCEPTED, DEPARTED, ARRIVED, PAUSE_REPAIR, ONSITE_DONE = 70, 75, 90, 96, 100
+PARTS_LOCKED = {15, 100, 105, 110, 130, 140}  # 这些状态 D365 不让再加配件（同 d365.FINAL_CODES）
 CANCELLED = 15
 TRAVEL_SELF_DRIVE = 30
 ARRIVAL_MANUAL = 20
@@ -146,6 +147,22 @@ class FieldOps:
         net.check("D365", r)
         self.d._action("mcs_CommitUploadFile", {"ID": fid, "EntityID": rid, "EntityName": "mcs_serviceorder"})
         return fid
+
+    # ---------- 配件 ----------
+    def find_parts(self, nos: list[str]) -> dict[str, dict]:
+        """按完整物料号查 D365 物料主数据：{物料号（大写）: {id, no, name}}。"""
+        return self.d.find_parts(nos)
+
+    def add_part(self, rid: str, part: dict, qty: float) -> str:
+        """给工单加一个服务配件（待申请），同工作台「添加配件」。返回 D365 的行号。"""
+        r = self.d.add_parts(rid, [{"part": part, "qty": qty}])
+        if r.get("failed"):
+            raise RuntimeError(r["failed"][0].get("error") or tr('加配件失败'))
+        return (r.get("added") or [{}])[0].get("line") or ""
+
+    def parts_and_borrows(self, rid: str) -> tuple[list[dict], dict[str, dict]]:
+        """这单的服务配件和借料单（id → 借料单）。"""
+        return self.d.parts_for([rid]), {m["id"]: m for m in self.d.materials_for([rid])}
 
     # ---------- 事后补：实际时间 + 工程师 ----------
     def backdate(self, rid: str, status: int, when: datetime, user_id: str, set_field: bool = True):

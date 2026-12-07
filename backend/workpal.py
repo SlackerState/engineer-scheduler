@@ -15,6 +15,8 @@
                        /contract-groups/{组}/clients/{客户}/sites 建现场
   {app-网页}/jobs/{id}              工单详情（job.completion_timestamp 不是 0 = 已完成）
   {app-网页}/notes/{id}             一条备注（note 是内容）
+  post /notes                      加备注（note、type、note_timestamp、note_type_id、parent_id = JOB-…，同 pages/note-edit）
+  {app-网页}/jobs/{id} 的 parts     工单上的配件（part_code、part_description、part_quantity / part_quantity_required）
   {api-网页}/v2/contract-groups、/v2/clients（POST 建客户，表单格式）
 """
 from __future__ import annotations
@@ -224,6 +226,27 @@ class WorkPal:
             r = net.request("WorkPal", "GET", r.headers["location"], timeout=120)
         net.check("WorkPal", r)
         return r.content
+
+    def parts(self, job_id: str, job: dict | None = None) -> list[dict]:
+        """这单的配件（WorkPal 工单 Parts）：part_code、part_description、part_quantity（用了）、
+        part_quantity_required（需要）、meta_user（谁加的）。删掉的不算。"""
+        rows = (job if job is not None else self.job(job_id) or {}).get("parts") or []
+        return [p for p in rows if not p.get("delete_id")]
+
+    def note_type_id(self, job_id: str, title: str = "General") -> str:
+        """备注类型的 id（同网页新建备注时的下拉框）；没有这个名字就用第一个。"""
+        key = "_note_types"
+        if not getattr(self, key, None):
+            rows = self.serve("get-url", url=f"/note_types?data={job_id}")
+            setattr(self, key, rows if isinstance(rows, list) else [])
+        rows = getattr(self, key)
+        hit = next((t for t in rows if (t.get("title") or "").strip().lower() == title.lower()), None) or (rows[0] if rows else {})
+        return hit.get("object_id") or ""
+
+    def add_note(self, job_id: str, text: str, title: str = "General"):
+        """给工单加一条备注（同网页「New Note」：POST /notes）。以登录的账号（办公室）名义写入。"""
+        return self.post("/notes", {"note": text, "type": title, "note_timestamp": int(time.time()),
+                                    "note_type_id": self.note_type_id(job_id, title), "parent_id": job_id, "related_id": ""})
 
     def note(self, note_id: str) -> dict:
         return (self._call("GET", f"{self.app}/notes/{note_id}") or {}).get("note") or {}

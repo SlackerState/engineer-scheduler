@@ -56,6 +56,16 @@ class FakeOps:
         self.calls.append(("upload", name, data, ftype))
         return "F-" + name
 
+    catalog = {"60118196": {"id": "P-1", "no": "60118196", "name": "Proximity Switch"},
+               "B222100000494": {"id": "P-2", "no": "B222100000494", "name": "Oil Filter"}}
+    d365_parts, borrows = [], {}
+
+    def find_parts(self, nos): return {n.upper(): self.catalog[n.upper()] for n in nos if n.upper() in self.catalog}
+    def add_part(self, rid, part, qty):
+        self.calls.append(("add_part", part["no"], qty))
+        return "SP-1"
+    def parts_and_borrows(self, rid): return self.d365_parts, self.borrows
+
     def backdate(self, rid, status, when, user_id, set_field=True):
         self.dates.append((status, when, user_id, set_field))
 
@@ -63,11 +73,13 @@ class FakeOps:
 
 
 class FakeWp:
-    def __init__(self, log, done_ts="0"):
-        self.log, self.done_ts = log, done_ts
+    def __init__(self, log, done_ts="0", parts=()):
+        self.log, self.done_ts, self.part_rows, self.notes = log, done_ts, list(parts), []
 
     def action_log(self, job_id): return self.log
-    def job(self, job_id): return {"job": {"completion_timestamp": self.done_ts}}
+    def job(self, job_id): return {"job": {"completion_timestamp": self.done_ts}, "parts": self.part_rows}
+    def parts(self, job_id, job=None): return [p for p in (job or self.job(job_id))["parts"] if not p.get("delete_id")]
+    def add_note(self, job_id, text): self.notes.append(text)
     def note(self, nid): return {"note": "Hours 1234.5"}
     def document(self, doc_id): return {"title": "Charger serial", "classification": "Photo", "content_type": {"extension": ".jpg"}}
     def download(self, doc_id): return b"JPEG" + doc_id.encode()
@@ -120,6 +132,40 @@ class Pull(unittest.TestCase):
         self.sync.wp = FakeWp([act(1, 23, OFFICE_WP), act(2, 69), act(3, 74)])
         self.sync._pull(self.link())
         self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off"])
+
+    def test_parts_go_to_d365_pending_once(self):
+        parts = [{"object_id": "PRT-1", "part_code": "60118196", "part_description": "Proximity Switch", "part_quantity": "1.00",
+                  "part_quantity_required": "2.00"},
+                 {"object_id": "PRT-2", "part_code": "", "part_description": "B222100000494 OIL FILTER", "part_quantity": "1.00"},
+                 {"object_id": "PRT-3", "part_code": "99999999", "part_description": "Unknown", "part_quantity": "1.00"},
+                 {"object_id": "PRT-4", "part_code": "60118196", "part_quantity": "1.00", "delete_id": "DEL-1"}]
+        self.sync.wp = FakeWp([], parts=parts)
+        self.sync._pull(self.link())
+        adds = [c for c in self.ops.calls if c[0] == "add_part"]
+        self.assertEqual(adds, [("add_part", "60118196", 2.0), ("add_part", "B222100000494", 1.0)])  # 需要的数量优先；描述开头的物料号也认
+        self.assertIn("99999999", " ".join(r["msg"] for r in self.sync.logs()))
+        self.sync._pull(self.link())  # 再同步一次：不重复加，D365 里没有的也不再查
+        self.assertEqual(len([c for c in self.ops.calls if c[0] == "add_part"]), 2)
+
+    def test_parts_not_added_after_onsite_done(self):
+        self.ops.status = F.ONSITE_DONE
+        self.sync.wp = FakeWp([], parts=[{"object_id": "PRT-1", "part_code": "60118196", "part_quantity": "1"}])
+        self.sync._pull(self.link())
+        self.assertFalse([c for c in self.ops.calls if c[0] == "add_part"])
+        self.assertIn("现场完工", self.sync.logs()[0]["msg"])
+
+    def test_borrow_progress_note_only_when_changed(self):
+        self.ops.d365_parts = [{"part_no": "60118196", "name": "Proximity Switch", "quantity": 1, "material_id": ""}]
+        self.sync.wp = FakeWp([])
+        self.sync._pull(self.link())
+        self.sync._pull(self.link())
+        self.assertEqual(len(self.sync.wp.notes), 1)
+        self.assertIn("60118196 Proximity Switch x1: logged, waiting for parts request", self.sync.wp.notes[0])
+        self.ops.d365_parts = [{**self.ops.d365_parts[0], "material_id": "M1", "shipped_qty": None}]
+        self.ops.borrows = {"M1": {"code": "JL001", "status_code": 30, "sap_number": "4900012"}}
+        self.sync._pull(self.link())
+        self.assertEqual(len(self.sync.wp.notes), 2)
+        self.assertIn("approved, sent to warehouse (JL001, ERP 4900012)", self.sync.wp.notes[1])
 
     def test_catches_up_only_new_actions(self):
         self.sync.wp = FakeWp([act(2, 69)])

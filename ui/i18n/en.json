@@ -1052,5 +1052,15 @@
   "D365 没有给出上传地址：{{r}}": "D365 returned no upload address: {{r}}",
   "照片 / 文件「{{name}}」已上传到 D365 工单附件": "Photo / file \"{{name}}\" uploaded to the D365 order attachments",
   "自动接单写入 D365 失败：{{e}}": "Auto-accept could not be written to D365: {{e}}",
-  "派单后自动接单（D365 马上写「接收」，时间是派工时间，操作人是工程师；不勾则等工程师在 WorkPal 点 Received）": "Accept automatically when dispatched (D365 is set to Accepted right away, at the dispatch time, with the engineer as operator; unticked = wait for the engineer to tap Received in WorkPal)"
+  "派单后自动接单（D365 马上写「接收」，时间是派工时间，操作人是工程师；不勾则等工程师在 WorkPal 点 Received）": "Accept automatically when dispatched (D365 is set to Accepted right away, at the dispatch time, with the engineer as operator; unticked = wait for the engineer to tap Received in WorkPal)",
+  "加配件失败": "Could not add the part",
+  "WorkPal 配件「{{label}}」没有物料号或数量，没加到 D365": "WorkPal part \"{{label}}\" has no part number or quantity, not added to D365",
+  "WorkPal 配件「{{label}}」没能加到 D365：工单已现场完工或关闭，请在 D365 里处理": "WorkPal part \"{{label}}\" could not be added to D365: the order is already completed on site or closed, please handle it in D365",
+  "查 D365 物料失败：{{e}}": "Could not look up D365 parts: {{e}}",
+  "WorkPal 配件「{{label}}」的物料号 {{code}} 在 D365 里没找到，没加；请改成正确的物料号或在工作台手动添加": "Part number {{code}} of WorkPal part \"{{label}}\" was not found in D365, not added; correct the part number or add it by hand in the workbench",
+  "WorkPal 配件「{{label}}」加到 D365 失败：{{e}}": "Could not add WorkPal part \"{{label}}\" to D365: {{e}}",
+  "配件 {{no}} {{name}} × {{qty}} 已加到 D365（待申请），请在工作台申请借料": "Part {{no}} {{name}} × {{qty}} added to D365 (pending request); please request the parts in the workbench",
+  "配件进度写到 WorkPal 备注失败：{{e}}": "Could not write the parts progress to a WorkPal note: {{e}}",
+  "配件 / 借料进度已写到 WorkPal 备注": "Parts / parts request progress written to a WorkPal note",
+  "配件：工程师在 WorkPal 工单的 Parts 里加的配件（物料号 + 数量），自动加到 D365 这单的服务配件（待申请），日志里提醒；申请借料、提交审批仍在工作台做。D365 这单的配件和借料进度（待申请 / 审批中 / 已审批 / 已发货、借料单号、ERP 单号）有变化时，自动写一条英文备注到 WorkPal 工单，工程师在手机上能看到。": "Parts: parts the engineer adds under Parts on the WorkPal job (part number + quantity) are added to the D365 order's service parts (pending request) automatically and noted in the log; requesting and submitting the parts request is still done in the workbench. When the order's parts or parts request progress changes in D365 (pending / waiting for approval / approved / shipped, request number, ERP number), an English note is added to the WorkPal job so the engineer sees it on the phone."
 }
