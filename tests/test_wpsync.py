@@ -184,6 +184,9 @@ class Pull(unittest.TestCase):
                          [("60118196", "2.0", "0"), ("60118614", "1.0", "0"), ("B222100000494", "1.0", "0")])  # 一加就列，不等发货
         self.assertIn("VAN1 Grease", " ".join(r["msg"] for r in self.sync.logs()))  # 不是 D365 的配件：提醒办公室
         self.assertEqual(wp.part_rows[1]["part_description"], "Proximity Switch · Qty 2")  # App 只显示用量，数量写进名称
+        listed = [r for r in self.sync.logs() if r["kind"] == "parts" and "60118196" in r["msg"]]
+        self.assertEqual(len(listed), 1)  # 一轮列的配件只记一条日志
+        self.assertIn("B222100000494 Oil Filter × 1", listed[0]["msg"])
         self.sync._pull(self.link())
         self.assertEqual(len(wp.part_rows), 4)  # 不重复列
         wp.part_rows[1]["part_quantity"] = "5"  # 填多了：按发货数量记
@@ -194,6 +197,14 @@ class Pull(unittest.TestCase):
         msgs = " ".join(r["msg"] for r in self.sync.logs())
         self.assertIn("60118614", msgs)
         self.assertIn("B222100000494", self.sync.logs()[0]["msg"])
+
+    def test_log_kind_and_guess_for_old_rows(self):
+        from backend.wpsync import guess_kind
+        self.sync.log("ok", "1", "x", kind="van")
+        self.db.x("INSERT INTO wp_log(level, order_no, msg) VALUES('ok', '2', '配件 / 借料进度已写到 WorkPal 备注')")
+        self.assertEqual([r["kind"] for r in self.sync.logs()[:2]], ["parts", "van"])
+        self.assertEqual(guess_kind("Lee Ryan 已接收（12-08 12:48）已写入 D365"), "status")
+        self.assertEqual(guess_kind("已在 WorkPal 建单 J-02803 并指派给 Lee Ryan"), "order")
 
     def test_parts_note_written_once_list_settles(self):
         from unittest import mock

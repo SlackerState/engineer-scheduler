@@ -748,6 +748,7 @@ class WpSync:
             return None, None
         lines = {r["sp_id"]: r for r in self.db.q("SELECT * FROM wp_part_lines WHERE d365_id=?", (rid,))}
         wp_rows = self.wp.parts(job_id, detail)
+        listed: list[str] = []
         for p in d_parts:
             if p["id"] in lines or p.get("writeoff_doc") or p.get("return_order"):
                 continue
@@ -768,8 +769,10 @@ class WpSync:
             self.db.x("INSERT OR REPLACE INTO wp_part_lines(sp_id, d365_id, prt_id, code, qty) VALUES(?,?,?,?,?)",
                       (p["id"], rid, prt, p["part_no"], qty))
             lines[p["id"]] = {"sp_id": p["id"], "prt_id": prt}
-            self.log("ok", link["order_no"], tr('配件 {{no}} {{name}} × {{qty}} 已列到 WorkPal 工单 Parts，等工程师填实际用量',
-                                                no=p["part_no"], name=p["name"], qty=format(qty, "g")), kind="parts")
+            listed.append(f"{p['part_no']} {' '.join((p['name'] or '').split())} × {format(qty, 'g')}")
+        if listed:  # 一轮列了几个配件只记一条
+            self.log("ok", link["order_no"], tr('{{n}} 个配件已列到 WorkPal，等工程师填用量：{{items}}', n=len(listed), items="；".join(listed)),
+                     kind="parts")
         ours = {r["prt_id"] for r in lines.values()}
         for w in wp_rows:
             if w["object_id"] not in ours:

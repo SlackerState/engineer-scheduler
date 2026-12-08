@@ -1059,7 +1059,6 @@
   "工程师还没在 WorkPal 提交 Dynamic Risk Assessment，D365「评估是否通过」没勾，不能现场完工；请工程师补做后点「重试」": "The engineer has not submitted the Dynamic Risk Assessment in WorkPal, so \"Assessment Pass/Fail\" is not ticked in D365 and the order cannot be completed on site; ask the engineer to complete it, then click Retry",
   "查 D365 配件失败：{{e}}": "Could not read the D365 parts: {{e}}",
   "配件 {{no}} 列到 WorkPal 失败：{{e}}": "Could not list part {{no}} on the WorkPal job: {{e}}",
-  "配件 {{no}} {{name}} × {{qty}} 已列到 WorkPal 工单 Parts，等工程师填实际用量": "Part {{no}} {{name}} × {{qty}} listed under Parts on the WorkPal job, waiting for the engineer to enter the quantity used",
   "配件 {{code}} 填的用量 {{used}} 超过发货数量 {{qty}}，按 {{qty}} 记": "Quantity used {{used}} for part {{code}} is more than the {{qty}} shipped; recorded as {{qty}}",
   "配件 {{code}} 的消耗数量没能写进 D365：{{e}}，请在工作台手动填": "Could not write the consumption of part {{code}} to D365: {{e}}; please enter it by hand in the workbench",
   "工程师没填配件 {{code}} 的实际用量，D365 消耗记为 0（全部待归还），请办公室核对": "The engineer did not enter the quantity used for part {{code}}; D365 consumption recorded as 0 (all to be returned), please check",
@@ -1127,5 +1126,6 @@
   "其他": "Other",
   "需要处理": "Needs attention",
   "只看 {{no}}": "Only {{no}}",
-  "只看这一单": "Show only this order"
+  "只看这一单": "Show only this order",
+  "{{n}} 个配件已列到 WorkPal，等工程师填用量：{{items}}": "{{n}} parts listed on WorkPal, waiting for the engineer to enter the quantity used: {{items}}"
 }
