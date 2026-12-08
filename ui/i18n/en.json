@@ -1136,5 +1136,6 @@
   "D365 没有接收这张检验单": "D365 did not accept this inspection order",
   "D365 要先填「是否需要现场培训」才能现场完工，请办公室在 D365 检验单上选好后点「重试」": "D365 needs \"On-site training needed\" filled in before on-site completion; please have the office set it on the D365 inspection order, then click \"Retry\"",
   "{{n}} 个没填结果的检查项已写成 PASSED": "{{n}} check items without a result set to PASSED",
-  "试点工程师（D365 里的名字，多个用逗号；WorkPal 里名字不同时写 D365 名字=WorkPal 名字）": "Pilot engineers (names in D365, comma-separated; if the WorkPal name differs, write D365 name=WorkPal name)"
+  "试点工程师（D365 里的名字，多个用逗号；WorkPal 里名字不同时写 D365 名字=WorkPal 名字）": "Pilot engineers (names in D365, comma-separated; if the WorkPal name differs, write D365 name=WorkPal name)",
+  "D365 单上没有设备地址，WorkPal 现场先记成「{{a}}」，请办公室在 D365 补上地址": "The D365 order has no equipment address; the WorkPal site is recorded as \"{{a}}\" for now. Please have the office add the address in D365"
 }

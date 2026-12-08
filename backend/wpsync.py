@@ -497,9 +497,15 @@ class WpSync:
             if address and (norm_name(sa) == norm_name(address) or (pc and postcode(sa) == pc)):
                 return s["object_id"]
         if not address:
-            if sites:
+            # D365 单上没地址：客户只有一个现场就用它；有几个现场不乱挑（如 Sany UK 有 Ramsbottom、Coatbridge 两个场地），
+            # 用 / 建一个以客户名为地址的现场，并提醒办公室
+            if len(sites) == 1:
                 return sites[0]["object_id"]
             address = str(o.get("_mcs_customer_value" + FV) or "Site")
+            same = next((s for s in sites if norm_name(s.get("site_address")) == norm_name(address)), None)
+            self.log("warn", o.get("mcs_ordernumber"), tr('D365 单上没有设备地址，WorkPal 现场先记成「{{a}}」，请办公室在 D365 补上地址', a=address), kind="order")
+            if same:
+                return same["object_id"]
         return self.wp.create_site(gid, cid, address, o.get("mcs_equipmentcontact1") or "", o.get("mcs_equipmentcontacttel") or "",
                                    o.get("mcs_latitude"), o.get("mcs_longitude"))
 

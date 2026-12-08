@@ -489,6 +489,41 @@ class PilotStart(unittest.TestCase):
         self.assertEqual(self.sync._push(o, [eng]), 0)  # 没碰 WorkPal（wp 是 None，碰了会出错）
 
 
+class SiteChoice(unittest.TestCase):
+    """D365 单上没有地址时选哪个 WorkPal 现场。"""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = DB(Path(self.tmp.name) / "t.db")
+        self.sync = WpSync(self.db, d365=None, wp=None)
+        self.made = made = []
+
+        class Wp:
+            def __init__(self, sites): self._sites = sites
+            def sites(self, gid, cid): return self._sites
+            def create_site(self, gid, cid, address, *a):
+                made.append(address)
+                return "SIT-new"
+        self.Wp = Wp
+        self.o = {"mcs_ordernumber": "5226120888", "mcs_equipmentlocation": "", "_mcs_customer_value" + F.FV: "SANY HEAVY MACHINERY (UK) LTD"}
+
+    def tearDown(self):
+        self.db.conn.close()
+        self.tmp.cleanup()
+
+    def test_single_site_is_used(self):
+        self.sync.wp = self.Wp([{"object_id": "SIT-1", "site_address": "Fletcher Bank"}])
+        self.assertEqual(self.sync._site("G", "C", self.o), "SIT-1")
+
+    def test_several_sites_not_guessed(self):
+        sites = [{"object_id": "SIT-1", "site_address": "Fletcher Bank"}, {"object_id": "SIT-2", "site_address": "Coatbridge yard, ML5 4RP"}]
+        self.sync.wp = self.Wp(sites)
+        self.assertEqual(self.sync._site("G", "C", self.o), "SIT-new")
+        self.assertEqual(self.made, ["SANY HEAVY MACHINERY (UK) LTD"])
+        self.assertIn("没有设备地址", self.sync.logs()[0]["msg"])
+        self.sync.wp = self.Wp([*sites, {"object_id": "SIT-3", "site_address": "SANY HEAVY MACHINERY (UK) LTD"}])
+        self.assertEqual(self.sync._site("G", "C", self.o), "SIT-3")  # 下次用这个，不再新建
+
+
 class NamesAndFiles(unittest.TestCase):
     def test_engineer_name_mapping(self):
         self.assertEqual(engineer_names("Lee Ryan, Charles Winzar=Charlie Winzar；"),
