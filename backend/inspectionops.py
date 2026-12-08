@@ -7,7 +7,9 @@
   到达      Arrived：PATCH mcs_status = 50（+ 经纬度 mcs_latitude / mcs_longitude）
   现场完工  completionOnSite：PATCH mcs_status = 70 + mcs_systemuser = 操作人。之前表单要求：
             英国的交机 / 开机 / 巡检单「评估是否通过」（mcs_ispassed）已勾；交机 / 开机单填了「是否需要现场培训」。
-            另外按办公室的要求（2026-12-08），检查项（mcs_consultationordercheckitem）没填结果的默认写「通过」。
+            另外按办公室的要求（2026-12-08），检查项（mcs_consultationordercheckitem）没填结果的默认写「通过」；
+            当前运行小时（mcs_systemrunningtime，工程师在 WorkPal 写的 Hours 备注）一定要写——D365 表单现场完工不查，
+            但提交审批（服务完工，checkCompletion）要求当前运行小时 / 行驶里程 / 方量至少一项，同服务订单的规则。
   暂停      检验单的暂停 / 恢复按钮 D365 已停用（suspendWorkEnable 直接返回 false），WorkPal 的暂停不写 D365。
 代理商模式（mcs_serviceordermode = 20）的单 D365 不用出发、到达，接收后直接现场完工。
 节点时间字段：mcs_acceptancetime / mcs_setofftime / mcs_arrivaltime / mcs_onsitecompletiontime；
@@ -45,7 +47,7 @@ JOB_TYPE_PDI = ("8", "1")                     # WorkPal 工单类型 Machine PDI
 SELECT = ("mcs_consultationorderid,mcs_name,mcs_status,mcs_ordertype,mcs_ispassed,mcs_serviceordermode,_mcs_engineer_value,_mcs_customer_value,"
           "_mcs_equipment_value,mcs_model,mcs_description,mcs_equipmentlocation,mcs_engineerdestination,mcs_customercontact,mcs_telephone,"
           "mcs_equipmentcontactphone,mcs_customerordertime,mcs_dispatchtime,mcs_setofftime,mcs_onsitecompletiontime,mcs_endlatitude,mcs_endlongitude,"
-          "mcs_isneedonsitetrainingnew,mcs_existfault,_mcs_country_value,createdon")
+          "mcs_isneedonsitetrainingnew,mcs_existfault,_mcs_country_value,mcs_systemrunningtime,createdon")
 
 
 def normalize(c: dict) -> dict:
@@ -156,15 +158,25 @@ class InspectionOps(FieldOps):
                 n += 1
         return n
 
-    def prepare_complete(self, rid: str) -> str:
+    def prepare_complete(self, rid: str, hours: float | None = None) -> str:
         o = self.order(rid)
+        self._need_hours(o, hours)  # 先查齐再改检查项
         if o.get("mcs_ordertype") in TRAINING_TYPES and o.get("mcs_isneedonsitetrainingnew") is None:
             raise RuntimeError(tr('D365 要先填「是否需要现场培训」才能现场完工，请办公室在 D365 检验单上选好后点「重试」'))
         n = self.pass_check_items(rid)
         return tr('{{n}} 个没填结果的检查项已写成 PASSED', n=n) if n else ""
 
+    @staticmethod
+    def _need_hours(o: dict, hours: float | None):
+        if hours is None and o.get("mcs_systemrunningtime") is None:
+            raise RuntimeError(tr('现场完工要先填当前工作小时（D365 规定工作小时 / 行驶里程 / 方量至少填一项），'
+                                  'WorkPal 里没找到，请工程师在 WorkPal 加一条备注写上 Hours: 小时数'))
+
     def complete(self, rid: str, hours: float | None = None):
+        self._need_hours(self.order(rid), hours)
         body = {"mcs_status": ONSITE_DONE}
+        if hours is not None:  # 工程师读的表是最新的
+            body["mcs_systemrunningtime"] = hours
         if self.caller:
             body["mcs_systemuser@odata.bind"] = f"/systemusers({self.caller})"
         self._patch(f"{CO_SET}({rid})", body)

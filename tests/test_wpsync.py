@@ -115,7 +115,7 @@ class FakeCoOps(FakeOps):
     def order(self, rid):
         return {**super().order(rid), "_kind": "co", "mcs_serviceordermode": self.mode}
 
-    def prepare_complete(self, rid):
+    def prepare_complete(self, rid, hours=None):
         self._go("pass_items", self.status)
         return "3 个没填结果的检查项已写成 PASSED"
 
@@ -381,6 +381,7 @@ class InspectionPull(unittest.TestCase):
         self.sync.wp = FakeWp(log, done_ts=str(T0 + 6000))
         self.sync._pull(self.link())
         self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off", "arrive", "progress", "pass_items", "complete"])
+        self.assertEqual(self.ops.calls[-1], ("complete", 1234.5))  # Hours 备注 → 当前运行小时
         self.assertEqual(set(self.ops.callers), {"SYS2"})  # 都代表工程师写
         self.assertEqual([d[0] for d in self.ops.dates], [I.ACCEPTED, I.DEPARTED, I.ARRIVED, I.ONSITE_DONE])
         link = self.link()
@@ -414,7 +415,8 @@ class InspectionOpsTest(unittest.TestCase):
         class Br:
             def fetch_json(self, base, url, method="GET", body=None, headers=None):
                 sent.append((method, url, body, dict(headers or {})))
-                return {"Result": '{"Result": true}'} if "AcceptApi" in url else {"mcs_isneedonsitetrainingnew": None, "mcs_ordertype": 2}
+                return {"Result": '{"Result": true}'} if "AcceptApi" in url else {"mcs_isneedonsitetrainingnew": None, "mcs_ordertype": 2,
+                                                                                  "mcs_systemrunningtime": None}
 
         class D:
             browser, base = Br(), "https://x"
@@ -425,7 +427,10 @@ class InspectionOpsTest(unittest.TestCase):
         self.ops = I.InspectionOps(D())
 
     def test_empty_check_items_set_passed_others_untouched(self):
-        self.assertIn("2", self.ops.prepare_complete("C1"))
+        with self.assertRaises(RuntimeError):  # 没有运行小时：检查项也先不动
+            self.ops.prepare_complete("C1")
+        self.assertFalse([x for x in self.sent if x[0] == "PATCH"])
+        self.assertIn("2", self.ops.prepare_complete("C1", 12.5))
         patches = [(u, b) for m, u, b, _ in self.sent if m == "PATCH"]
         self.assertEqual(patches, [("mcs_consultationordercheckitems(K1)", {"mcs_checkresult": 10, "mcs_checkresult2": 10}),
                                    ("mcs_consultationordercheckitems(K3)", {"mcs_checkresult2": 10})])
@@ -433,11 +438,15 @@ class InspectionOpsTest(unittest.TestCase):
     def test_complete_and_accept_as_engineer(self):
         with self.ops.as_user("SYS2"):
             self.ops.accept("C1")
-            self.ops.complete("C1")
-        (m1, u1, b1, h1), (m2, u2, b2, h2) = self.sent
+            with self.assertRaises(RuntimeError) as e:  # 没有 Hours 备注：不完工
+                self.ops.complete("C1")
+            self.assertIn("Hours", str(e.exception))
+            self.ops.complete("C1", 12.5)
+        writes = [x for x in self.sent if x[0] != "GET"]
+        (m1, u1, b1, h1), (m2, u2, b2, h2) = writes
         self.assertEqual((u1, b1["FormId"], h1["MSCRMCallerID"]), ("mcs_ConsultationOrderAcceptApi", "C1", "SYS2"))
         self.assertEqual((m2, u2), ("PATCH", "mcs_consultationorders(C1)"))
-        self.assertEqual(b2, {"mcs_status": 70, "mcs_systemuser@odata.bind": "/systemusers(SYS2)"})
+        self.assertEqual(b2, {"mcs_status": 70, "mcs_systemrunningtime": 12.5, "mcs_systemuser@odata.bind": "/systemusers(SYS2)"})
 
     def test_normalize_to_service_order_fields(self):
         o = I.normalize({"mcs_consultationorderid": "C1", "mcs_name": "5226120889", "mcs_status": 20, "mcs_ordertype": 2,

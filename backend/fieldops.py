@@ -181,7 +181,7 @@ class FieldOps:
         """现场完工前要先有出发、到达。"""
         return True
 
-    def prepare_complete(self, rid: str) -> str:
+    def prepare_complete(self, rid: str, hours: float | None = None) -> str:
         """现场完工前要做的（检验单：检查项默认通过）。返回给日志的说明，没有就空。"""
         return ""
 

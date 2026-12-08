@@ -929,11 +929,11 @@ class WpSync:
             raise RuntimeError(tr('D365 还没到「{{need}}」（现在是 {{s}}），先要有出发和到达', need=tr(ops.node_name(need)), s=tr(ops.node_name(cur))))
         if ops.risk_required(o):
             raise RuntimeError(tr('工程师还没在 WorkPal 提交 Dynamic Risk Assessment，D365「评估是否通过」没勾，不能现场完工；请工程师补做后点「重试」'))
+        hours = self.db.one("SELECT hours FROM wp_links WHERE d365_id=?", (link["d365_id"],))["hours"]
         with ops.as_user(link["user_id"]):
-            note = ops.prepare_complete(link["d365_id"])  # 检验单：没填的检查项写 PASSED
+            note = ops.prepare_complete(link["d365_id"], hours)  # 检验单：没填的检查项写 PASSED
         if note:
             self.log("ok", link["order_no"], note, kind="status")
-        hours = self.db.one("SELECT hours FROM wp_links WHERE d365_id=?", (link["d365_id"],))["hours"]
         self._step(link, ops.ONSITE_DONE, when, ops.complete, hours)
         return n + 1
 
