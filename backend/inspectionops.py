@@ -44,6 +44,8 @@ DEALER_MODE = 20
 SELF_DRIVING = 30                             # 出行方式「自驾」（D365 默认）
 MILEAGE_FILES = {"007": "Mileage photo before departure", "008": "Mileage photo upon arrival"}
 CHECK_PASSED = 10                             # 检查项结果「PASSED」
+CHECK_OK = (None, CHECK_PASSED, 90)           # 没填 / PASSED / N/A；别的（NO PASS 等）算没通过
+PDI_TYPES = (SHIPMENT_PDI, ARRIVAL_PDI)       # 现场完工时勾「Check Passed」
 NOTE_OTHER = 100
 JOB_TYPE_PDI = ("8", "1")                     # WorkPal 工单类型 Machine PDI、优先级 Routine
 
@@ -161,6 +163,9 @@ class InspectionOps(FieldOps):
                 n += 1
         return n
 
+    def checks_passed(self, rid: str) -> bool:
+        return all(r.get(k) in CHECK_OK for r in self.check_items(rid) for k in ("mcs_checkresult", "mcs_checkresult2"))
+
     def prepare_complete(self, rid: str, hours: float | None = None) -> str:
         o = self.order(rid)
         self._need_hours(o, hours)  # 先查齐再改检查项
@@ -199,8 +204,11 @@ class InspectionOps(FieldOps):
                                   'WorkPal 里没找到，请工程师在 WorkPal 加一条备注写上 Hours: 小时数'))
 
     def complete(self, rid: str, hours: float | None = None):
-        self._need_hours(self.order(rid), hours)
+        o = self.order(rid)
+        self._need_hours(o, hours)
         body = {"mcs_status": ONSITE_DONE}
+        if o.get("mcs_ordertype") in PDI_TYPES and self.checks_passed(rid):  # PDI 没有 NO PASS 的检查项就勾「Check Passed」
+            body["mcs_acceptancepassed"] = True
         if hours is not None:  # 工程师读的表是最新的
             body["mcs_systemrunningtime"] = hours
         if self.caller:

@@ -477,7 +477,12 @@ class InspectionOpsTest(unittest.TestCase):
         (m1, u1, b1, h1), (m2, u2, b2, h2) = writes
         self.assertEqual((u1, b1["FormId"], h1["MSCRMCallerID"]), ("mcs_ConsultationOrderAcceptApi", "C1", "SYS2"))
         self.assertEqual((m2, u2), ("PATCH", "mcs_consultationorders(C1)"))
-        self.assertEqual(b2, {"mcs_status": 70, "mcs_systemrunningtime": 12.5, "mcs_systemuser@odata.bind": "/systemusers(SYS2)"})
+        self.assertEqual(b2, {"mcs_status": 70, "mcs_systemrunningtime": 12.5, "mcs_systemuser@odata.bind": "/systemusers(SYS2)"})  # K2 NO PASS：不勾
+
+    def test_pdi_all_passed_ticks_check_passed(self):
+        self.items[1]["mcs_checkresult"] = self.items[1]["mcs_checkresult2"] = 90  # N/A 也算通过
+        self.ops.complete("C1", 12.5)
+        self.assertIs([b for m, u, b, h in self.sent if m == "PATCH"][-1].get("mcs_acceptancepassed"), True)
 
     def test_normalize_to_service_order_fields(self):
         o = I.normalize({"mcs_consultationorderid": "C1", "mcs_name": "5226120889", "mcs_status": 20, "mcs_ordertype": 2,
