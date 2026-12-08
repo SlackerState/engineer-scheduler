@@ -190,6 +190,11 @@ def parts_note_text(order_no: str, parts: list[dict], borrows: dict[str, dict]) 
     return f"Parts update from D365 order {order_no}:\n" + "\n".join(lines)
 
 
+def part_label(name: str, qty: float) -> str:
+    """WorkPal 配件行的名称：D365 名称 + 配的数量（「… · Qty 2」）。"""
+    return f"{' '.join((name or '').split())} · Qty {format(float(qty), 'g')}"
+
+
 def safe_name(name: str) -> str:
     return re.sub(r"[\\/:*?\"<>|\s]+", "_", name).strip("_")[:120]
 
@@ -726,7 +731,8 @@ class WpSync:
                 continue
             qty = float(p.get("confirm_qty") or 0) or float(p.get("quantity") or 0) or float(p.get("shipped_qty") or 0) or 1
             try:
-                prt = self.wp.add_part(job_id, p["part_no"], p["name"], qty)
+                # 手机 App 的配件页只显示 Quantity Used，看不到 Required，所以配的数量也写进名称
+                prt = self.wp.add_part(job_id, p["part_no"], part_label(p["name"], qty), qty)
                 if not prt:  # 返回里没有编号：重新读一遍，按物料号找还没对应上的那一行
                     taken = {r["prt_id"] for r in lines.values()}
                     prt = next((w["object_id"] for w in reversed(self.wp.parts(job_id))

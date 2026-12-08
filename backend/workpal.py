@@ -246,6 +246,22 @@ class WorkPal:
             "related_id": "", "vat_rate_id": "", "nomin_code_id": ""})
         return (r.get("object_id") or "") if isinstance(r, dict) else ""
 
+    def update_part(self, job_id: str, row: dict, **changes) -> None:
+        """改一行配件（同网页编辑配件保存：POST /parts/PRT-…，整行字段都要带上）。row 是 parts() 读到的那一行。"""
+        def form_time(v: str, fmt: str) -> str:
+            try:
+                return wp_time(datetime.strptime(v or "", fmt))
+            except ValueError:
+                return wp_time(uk_local(datetime.now(timezone.utc)))
+        fields = {k: row.get(k) or "" for k in ("part_code", "part_description", "part_price", "part_quantity_required", "part_quantity",
+                                                 "part_unit", "part_category_id", "part_code_id", "part_code_category_name", "part_cost",
+                                                 "related_id", "vat_rate_id", "nomin_code_id")}
+        fields.update(date_used=form_time(row.get("date_used"), "%Y-%m-%d %H:%M:%S"),
+                      entry_date=form_time(row.get("entry_date"), "%d-%b-%y %H:%M"),
+                      job_id=job_id, parent_id=row.get("parent_id") or job_id)
+        fields.update({k: format(v, "g") if isinstance(v, float) else v for k, v in changes.items()})
+        self.post(f"/parts/{row['object_id']}", fields)
+
     def note_type_id(self, job_id: str, title: str = "General") -> str:
         """备注类型的 id（同网页新建备注时的下拉框）；没有这个名字就用第一个。"""
         key = "_note_types"

@@ -183,6 +183,7 @@ class Pull(unittest.TestCase):
         self.assertEqual([(p["part_code"], p["part_quantity_required"], p["part_quantity"]) for p in wp.part_rows[1:]],
                          [("60118196", "2.0", "0"), ("60118614", "1.0", "0"), ("B222100000494", "1.0", "0")])  # 一加就列，不等发货
         self.assertIn("VAN1 Grease", " ".join(r["msg"] for r in self.sync.logs()))  # 不是 D365 的配件：提醒办公室
+        self.assertEqual(wp.part_rows[1]["part_description"], "Proximity Switch · Qty 2")  # App 只显示用量，数量写进名称
         self.sync._pull(self.link())
         self.assertEqual(len(wp.part_rows), 4)  # 不重复列
         wp.part_rows[1]["part_quantity"] = "5"  # 填多了：按发货数量记
