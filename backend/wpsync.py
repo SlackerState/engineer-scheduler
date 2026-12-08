@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS wp_log (
     at TEXT DEFAULT (datetime('now', 'localtime')),
     level TEXT DEFAULT 'info',      -- info / ok / warn / error
     order_no TEXT DEFAULT '',
-    msg TEXT DEFAULT ''
+    msg TEXT DEFAULT '',
+    kind TEXT DEFAULT ''            -- 分类，见 WpSync.log
 );
 CREATE TABLE IF NOT EXISTS wp_files (
     doc_id TEXT PRIMARY KEY,         -- WorkPal 的 DOC-…
@@ -190,6 +191,21 @@ def parts_note_text(order_no: str, parts: list[dict], borrows: dict[str, dict]) 
     return f"Parts update from D365 order {order_no}:\n" + "\n".join(lines)
 
 
+# 加分类之前的老日志按内容猜分类（中英文都认）
+_KIND_GUESS = [
+    ("system", r"登录|同步出错|操作记录失败|log ?in|sign|sync error"),
+    ("van", r"还车|领车|服务车|车辆|里程|van|vehicle|mileage"),
+    ("parts", r"配件|借料|消耗|part"),
+    ("note", r"备注|note"),
+    ("photo", r"照片|附件|photo|file"),
+    ("order", r"建单|指派|改派|客户|取消|job|assign|client|cancel"),
+]
+
+
+def guess_kind(msg: str) -> str:
+    return next((k for k, rx in _KIND_GUESS if re.search(rx, msg or "", re.I)), "status")
+
+
 def part_label(name: str, qty: float) -> str:
     """WorkPal 配件行的名称：D365 名称 + 配的数量（「… · Qty 2」）。"""
     return f"{' '.join((name or '').split())} · Qty {format(float(qty), 'g')}"
@@ -214,6 +230,8 @@ class WpSync:
         self.ops = F.FieldOps(d365)
         with db.lock:
             db.conn.executescript(SCHEMA)
+            if "kind" not in {r[1] for r in db.conn.execute("PRAGMA table_info(wp_log)")}:
+                db.conn.execute("ALTER TABLE wp_log ADD COLUMN kind TEXT DEFAULT ''")
             db.conn.commit()
         self.lock = threading.Lock()
         self.state = {"running": False, "last_run": "", "ok": None, "message": "", "need_login": ""}
@@ -225,15 +243,19 @@ class WpSync:
         threading.Thread(target=self._loop, name="wp-sync", daemon=True).start()
 
     # ---------- 日志 ----------
-    def log(self, level: str, order_no: str, msg: str):
+    def log(self, level: str, order_no: str, msg: str, kind: str = ""):
+        """kind：日志分类，工作台按它分组筛选——order 工单 / status 状态 / note 备注 / photo 照片 / parts 配件 / van 用车 / system 系统。"""
         if self.echo:
             self.echo(f"[{level}] {order_no + ' ' if order_no else ''}{msg}")
-        self.db.x("INSERT INTO wp_log(level, order_no, msg) VALUES(?,?,?)", (level, order_no or "", msg))
+        self.db.x("INSERT INTO wp_log(level, order_no, msg, kind) VALUES(?,?,?,?)", (level, order_no or "", msg, kind))
         if level in ("warn", "error"):
             self.db.x(f"DELETE FROM wp_log WHERE id <= (SELECT MAX(id) FROM wp_log) - {LOG_KEEP}")
 
     def logs(self, limit: int = 300) -> list[dict]:
-        return self.db.q("SELECT * FROM wp_log ORDER BY id DESC LIMIT ?", (int(limit),))
+        rows = self.db.q("SELECT * FROM wp_log ORDER BY id DESC LIMIT ?", (int(limit),))
+        for r in rows:
+            r["kind"] = r.get("kind") or guess_kind(r["msg"])
+        return rows
 
     def links(self) -> list[dict]:
         return self.db.q("SELECT * FROM wp_links ORDER BY created_at DESC LIMIT 300")
@@ -271,10 +293,10 @@ class WpSync:
         except NeedLogin as e:
             system = "WorkPal" if "WorkPal" in str(e) else "D365"
             if self.state["need_login"] != system:
-                self.log("error", "", tr('{{e}}，请在「WorkPal 同步」页登录 {{system}}', e=e, system=system))
+                self.log("error", "", tr('{{e}}，请在「WorkPal 同步」页登录 {{system}}', e=e, system=system), kind="system")
             self.state.update(ok=False, need_login=system, message=str(e))
         except Exception as e:  # noqa: BLE001 - 显示给用户
-            self.log("error", "", tr('同步出错：{{e}}', e=e))
+            self.log("error", "", tr('同步出错：{{e}}', e=e), kind="system")
             self.state.update(ok=False, message=tr('同步出错：{{e}}', e=e))
         finally:
             self.state.update(running=False, last_run=datetime.now().strftime("%Y-%m-%d %H:%M:%S"), _t=time.time())
@@ -309,7 +331,7 @@ class WpSync:
             except NeedLogin:
                 raise
             except Exception as e:  # noqa: BLE001 - 一单出错不影响别的单
-                self.log("error", o.get("mcs_ordernumber"), tr('在 WorkPal 建单 / 指派失败：{{e}}', e=e))
+                self.log("error", o.get("mcs_ordernumber"), tr('在 WorkPal 建单 / 指派失败：{{e}}', e=e), kind="order")
         steps = 0
         for link in self.db.q("SELECT * FROM wp_links WHERE state='open'"):
             try:
@@ -317,7 +339,7 @@ class WpSync:
             except NeedLogin:
                 raise
             except Exception as e:  # noqa: BLE001
-                self.log("error", link["order_no"], tr('同步 WorkPal 操作记录失败：{{e}}', e=e))
+                self.log("error", link["order_no"], tr('同步 WorkPal 操作记录失败：{{e}}', e=e), kind="system")
         for link in self.db.q("SELECT l.* FROM wp_links l JOIN wp_vehicle v ON v.d365_id = l.d365_id WHERE l.state='done' "
                               "AND v.apply_id != '' AND v.returned_at = '' AND v.tries < ?", (MAX_RETRIES,)):
             try:
@@ -325,7 +347,7 @@ class WpSync:
             except NeedLogin:
                 raise
             except Exception as e:  # noqa: BLE001
-                self.log("error", link["order_no"], tr('自动还车失败：{{e}}', e=e))
+                self.log("error", link["order_no"], tr('自动还车失败：{{e}}', e=e), kind="van")
         n_open = self.db.one("SELECT COUNT(*) n FROM wp_links WHERE state='open'")["n"]
         msg = tr('{{time}} 同步完成：同步中 {{n}} 单，新建 {{c}} 单，写入 D365 {{s}} 步', time=datetime.now().strftime("%H:%M"),
                  n=n_open, c=created, s=steps)
@@ -345,7 +367,7 @@ class WpSync:
         if not eng.get("wp_user"):
             if eng["id"] not in self._warned:
                 self._warned.add(eng["id"])
-                self.log("warn", no, tr('{{name}} 在 WorkPal 里没有账号，没建单', name=eng["name"]))
+                self.log("warn", no, tr('{{name}} 在 WorkPal 里没有账号，没建单', name=eng["name"]), kind="order")
             return 0
         job = self._create_job(o, eng)
         ref = job.get("job_reference") or ""
@@ -358,14 +380,14 @@ class WpSync:
                   " wp_user_id, d365_status, d365_status_name) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                   (rid, no, str(o.get("_mcs_customer_value" + FV) or ""), eng["name"], eng["id"], eng["user_id"],
                    job["object_id"], ref, eng["wp_user"]["id"], status, F.FieldOps.status_name(o)))
-        self.log("ok", no, tr('已在 WorkPal 建单 {{ref}} 并指派给 {{name}}', ref=ref or job["object_id"], name=eng["name"]))
+        self.log("ok", no, tr('已在 WorkPal 建单 {{ref}} 并指派给 {{name}}', ref=ref or job["object_id"], name=eng["name"]), kind="order")
         return 1
 
     def _unassign(self, link: dict):
         try:
             self.wp.unassign(link["wp_job_id"], link["wp_user_id"])
         except Exception as e:  # noqa: BLE001
-            self.log("warn", link["order_no"], tr('WorkPal 取消指派失败：{{e}}', e=e))
+            self.log("warn", link["order_no"], tr('WorkPal 取消指派失败：{{e}}', e=e), kind="order")
 
     def _client(self, o: dict) -> tuple[str, str]:
         """这单客户在 WorkPal 里的 (组, 客户)：先看记住的；再按 SAP 编号（WorkPal 客户的 client_id）、客户名对；都没有就新建。"""
@@ -395,7 +417,7 @@ class WpSync:
                 raise RuntimeError(tr('WorkPal 新建客户没有返回客户号'))
             self._cache.pop("wp_clients", None)
             self.log("warn", o.get("mcs_ordernumber"), tr('WorkPal 里没找到客户「{{name}}」，已新建（SAP {{sap}}），如果其实是已有客户请在 WorkPal 里合并',
-                                                          name=name, sap=sap or "-"))
+                                                          name=name, sap=sap or "-"), kind="order")
         self.db.x("INSERT OR REPLACE INTO wp_clients(account_id, wp_client_id, wp_group_id, name) VALUES(?,?,?,?)",
                   (aid, cid, gid, name))
         return gid, cid
@@ -420,7 +442,7 @@ class WpSync:
         # 防重复：WorkPal 里已经有这个订单号的单（上次建好了但没记下来），就直接用
         for j in self.wp.jobs("open"):
             if no and (j.get("client_reference") == no or no in (j.get("job_title") or "")):
-                self.log("info", no, tr('WorkPal 里已有这单（{{ref}}），不重复建', ref=j.get("job_reference")))
+                self.log("info", no, tr('WorkPal 里已有这单（{{ref}}），不重复建', ref=j.get("job_reference")), kind="order")
                 self.wp.assign(j["object_id"], eng["wp_user"]["id"])
                 return j
         gid, cid = self._client(o)
@@ -457,19 +479,19 @@ class WpSync:
         if cur == F.CANCELLED:
             self._unassign(link)
             self._set_link(rid, state="cancelled", d365_status=cur, d365_status_name=F.FieldOps.status_name(o))
-            self.log("warn", no, tr('D365 已取消这单，已在 WorkPal 取消指派 {{ref}}（工单请在 WorkPal 里删除或关闭）', ref=link["wp_job_ref"]))
+            self.log("warn", no, tr('D365 已取消这单，已在 WorkPal 取消指派 {{ref}}（工单请在 WorkPal 里删除或关闭）', ref=link["wp_job_ref"]), kind="order")
             return 0
         if o.get("_mcs_engineer_value") and o["_mcs_engineer_value"] != link["personnel_id"]:
             self._unassign(link)
             eng = next((p for p in self._pilots if p["id"] == o["_mcs_engineer_value"]), None)
             if not (eng and eng.get("wp_user")):
                 self._set_link(rid, state="handed_off")
-                self.log("warn", no, tr('D365 改派给了不在试点里的工程师，已在 WorkPal 取消指派，这单不再同步'))
+                self.log("warn", no, tr('D365 改派给了不在试点里的工程师，已在 WorkPal 取消指派，这单不再同步'), kind="order")
                 return 0
             self.wp.assign(link["wp_job_id"], eng["wp_user"]["id"])
             self._set_link(rid, engineer=eng["name"], personnel_id=eng["id"], user_id=eng["user_id"], wp_user_id=eng["wp_user"]["id"])
             link.update(engineer=eng["name"], personnel_id=eng["id"], user_id=eng["user_id"], wp_user_id=eng["wp_user"]["id"])
-            self.log("ok", no, tr('D365 改派给 {{name}}，WorkPal 已跟着改派', name=eng["name"]))
+            self.log("ok", no, tr('D365 改派给 {{name}}，WorkPal 已跟着改派', name=eng["name"]), kind="order")
         steps = 0
         # 派单后自动接单：D365 写「接收」，时间 = 派工时间，操作人 = 工程师（WorkPal 里工程师之后再点 Received 就跳过）
         if cur < F.ACCEPTED and self.db.settings().get("wp_auto_accept", True):
@@ -530,7 +552,7 @@ class WpSync:
         state = "error" if n >= MAX_RETRIES else "open"
         self._set_link(link["d365_id"], retries=n, error=msg, state=state)
         if n == 1 or state == "error":
-            self.log("error", link["order_no"], msg + (tr('（已重试 {{n}} 次，暂停这单，请处理后点「重试」）', n=n) if state == "error" else ""))
+            self.log("error", link["order_no"], msg + (tr('（已重试 {{n}} 次，暂停这单，请处理后点「重试」）', n=n) if state == "error" else ""), kind="status")
         return 0
 
     def _step(self, link: dict, status: int, when: datetime, fn, *a, resume: bool = False):
@@ -540,10 +562,10 @@ class WpSync:
         try:
             self.ops.backdate(link["d365_id"], status, when, link["user_id"], set_field=not resume)
         except Exception as e:  # noqa: BLE001 - 状态已经写进去了，只是时间 / 操作人没改成
-            self.log("warn", link["order_no"], tr('状态已写入，但改实际时间 / 操作人失败：{{e}}', e=e))
+            self.log("warn", link["order_no"], tr('状态已写入，但改实际时间 / 操作人失败：{{e}}', e=e), kind="status")
         what = tr('恢复维修') if resume else tr(NODE_NAMES.get(status, str(status)))
         self.log("ok", link["order_no"], tr('{{name}} {{what}}（{{time}}）已写入 D365', name=link["engineer"], what=what,
-                                            time=uk_local(when).strftime("%m-%d %H:%M")))
+                                            time=uk_local(when).strftime("%m-%d %H:%M")), kind="status")
 
     def _apply(self, link: dict, o: dict, cur: int, action: int, a: dict, when: datetime) -> tuple[int, int]:
         """一条 WorkPal 操作记录 → D365。返回（写了几步, 写完后的 D365 状态）。D365 已经在这一步之后的，跳过。"""
@@ -564,14 +586,14 @@ class WpSync:
                 self._step(link, F.DEPARTED, when, self.ops.set_off, lat, lng)
                 return n + 1, F.DEPARTED
             if cur == F.PAUSE_REPAIR:
-                self.log("info", no, tr('暂停维修后再次出发，D365 保持「暂停维修」，到达后恢复'))
+                self.log("info", no, tr('暂停维修后再次出发，D365 保持「暂停维修」，到达后恢复'), kind="status")
         elif action in (A_TRAVEL_STOP, A_STARTED):
             if cur == F.PAUSE_REPAIR:
                 self._step(link, F.ARRIVED, when, self.ops.resume, when, resume=True)
                 return 1, F.ARRIVED
             if cur < F.DEPARTED:  # 工程师没点出发直接开始作业：D365 要先出发再到达，按同一时间补上
                 if action == A_STARTED:
-                    self.log("warn", no, tr('工程师没点出发就开始作业，D365 按同一时间补上出发和到达'))
+                    self.log("warn", no, tr('工程师没点出发就开始作业，D365 按同一时间补上出发和到达'), kind="status")
                 if cur < F.ACCEPTED:
                     self._step(link, F.ACCEPTED, when, self.ops.accept)
                     n += 1
@@ -585,7 +607,7 @@ class WpSync:
             if not o.get("mcs_ispassed"):
                 self.ops.pass_risk_assessment(rid)
                 o["mcs_ispassed"] = True
-                self.log("ok", no, tr('{{name}} 在 WorkPal 完成了 Dynamic Risk Assessment，D365「评估是否通过」已勾上', name=link["engineer"]))
+                self.log("ok", no, tr('{{name}} 在 WorkPal 完成了 Dynamic Risk Assessment，D365「评估是否通过」已勾上', name=link["engineer"]), kind="status")
                 return 1, cur
         elif action == A_PAUSED:
             if cur in (F.ARRIVED, 95):
@@ -604,7 +626,7 @@ class WpSync:
                 self._mileage(rid, a["related_id"], note_number(text))
             if text:
                 self.ops.add_progress(rid, f"[WorkPal] {title}: {text}" if title else f"[WorkPal] {text}", when)
-                self.log("ok", no, tr('{{name}} 的备注「{{title}}」已写入 D365 处理进度', name=link["engineer"], title=title or text[:20]))
+                self.log("ok", no, tr('{{name}} 的备注「{{title}}」已写入 D365 处理进度', name=link["engineer"], title=title or text[:20]), kind="note")
                 return 1, cur
         return n, cur
 
@@ -622,7 +644,7 @@ class WpSync:
         data = self.wp.download(doc_id)
         fid = self.ops.upload_file(link["d365_id"], name, data, ftype)
         self.db.x("INSERT OR REPLACE INTO wp_files(doc_id, d365_id, file_id, name) VALUES(?,?,?,?)", (doc_id, link["d365_id"], fid, name))
-        self.log("ok", link["order_no"], tr('照片 / 文件「{{name}}」已上传到 D365 工单附件', name=caption or name))
+        self.log("ok", link["order_no"], tr('照片 / 文件「{{name}}」已上传到 D365 工单附件', name=caption or name), kind="photo")
         return 1
 
     # ---------- 服务车：出发时领车，完工时还车 ----------
@@ -657,25 +679,25 @@ class WpSync:
             if not v["apply_id"]:
                 if o.get("_mcs_servicevehicleid_value") or self.ops.vehicle_applies(rid):
                     self._vehicle_set(rid, skip="app")
-                    self.log("info", no, tr('这单已经在 App / D365 里领过车，不再自动领车、还车'))
+                    self.log("info", no, tr('这单已经在 App / D365 里领过车，不再自动领车、还车'), kind="van")
                     return 0
                 veh = self.ops.vehicle_for(link["user_id"])
                 if not veh:
                     self._vehicle_set(rid, skip="no-vehicle")
-                    self.log("warn", no, tr('D365 里没找到 {{name}} 的服务车（车辆负责人是他的车，或他以前用过的车），没有自动领车', name=link["engineer"]))
+                    self.log("warn", no, tr('D365 里没找到 {{name}} 的服务车（车辆负责人是他的车，或他以前用过的车），没有自动领车', name=link["engineer"]), kind="van")
                     return 0
                 when = parse_iso(o.get("mcs_setofftime")) or datetime.now(timezone.utc)
                 aid, aname = self.ops.create_vehicle_apply(rid, o, veh, link["user_id"], when)
                 self._vehicle_set(rid, apply_id=aid, apply_name=aname, vehicle_id=veh["mcs_servicevehicleid"], vehicle_name=veh.get("mcs_name") or "")
                 if veh.get("mcs_status") == F.VEHICLE_IN_USE:
-                    self.log("warn", no, tr('车辆 {{car}} 在 D365 里还是「使用中」（上一单可能没还车），这单照样领车', car=veh.get("mcs_name") or ""))
+                    self.log("warn", no, tr('车辆 {{car}} 在 D365 里还是「使用中」（上一单可能没还车），这单照样领车', car=veh.get("mcs_name") or ""), kind="van")
                 v = self._vehicle_row(rid)
             if not v["picked"]:
                 when = parse_iso(o.get("mcs_setofftime")) or datetime.now(timezone.utc)
                 self.ops.pick_vehicle(rid, v["apply_id"], v["vehicle_id"], v["vehicle_name"], link["personnel_id"], when)
                 self._vehicle_set(rid, picked=1, tries=0, error="")
                 self.log("ok", no, tr('{{name}} 出发，已在 D365 领车 {{car}}（用车申请 {{apply}}）', name=link["engineer"],
-                                      car=v["vehicle_name"], apply=v["apply_name"] or v["apply_id"][:8]))
+                                      car=v["vehicle_name"], apply=v["apply_name"] or v["apply_id"][:8]), kind="van")
                 n += 1
             if cur >= F.ONSITE_DONE:
                 readings = list(json.loads(v["miles"] or "{}").values())
@@ -687,12 +709,12 @@ class WpSync:
                 self.ops.finish_return(rid, v["apply_id"], v["vehicle_id"], v["vehicle_name"], link["personnel_id"], before, after, when)
                 self._vehicle_set(rid, returned_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"), tries=0, error="")
                 self.log("ok", no, tr('现场完工，已在 D365 还车 {{car}}（用车前 / 后里程 {{b}} / {{a}}）', car=v["vehicle_name"],
-                                      b=format(before, "g"), a=format(after, "g")))
+                                      b=format(before, "g"), a=format(after, "g")), kind="van")
                 if not readings:
                     self.log("warn", no, tr('工程师没在 WorkPal 写 Van Mileage 备注，还车里程记 0，请办公室在 D365 用车申请 {{apply}} 里补',
-                                            apply=v["apply_name"] or v["apply_id"][:8]))
+                                            apply=v["apply_name"] or v["apply_id"][:8]), kind="van")
                 elif len(readings) == 1:
-                    self.log("info", no, tr('只有一条 Van Mileage 备注，按本次行驶里程记（用车前 0）'))
+                    self.log("info", no, tr('只有一条 Van Mileage 备注，按本次行驶里程记（用车前 0）'), kind="van")
                 n += 1
             return n
         except NeedLogin:
@@ -703,14 +725,14 @@ class WpSync:
             what = tr('还车') if v["picked"] and cur >= F.ONSITE_DONE else tr('领车')
             if tries == 1 or tries >= MAX_RETRIES:
                 self.log("error", no, tr('自动{{what}}写入 D365 失败：{{e}}', what=what, e=e)
-                         + (tr('（已试 {{n}} 次，不再自动处理，请在 D365 手动{{what}}）', n=tries, what=what) if tries >= MAX_RETRIES else ""))
+                         + (tr('（已试 {{n}} 次，不再自动处理，请在 D365 手动{{what}}）', n=tries, what=what) if tries >= MAX_RETRIES else ""), kind="van")
             return n
 
     # ---------- 配件 ----------
-    def _warn_once(self, level: str, link: dict, key: str, msg: str):
+    def _warn_once(self, level: str, link: dict, key: str, msg: str, kind: str = ""):
         if key not in self._warned:
             self._warned.add(key)
-            self.log(level, link["order_no"], msg)
+            self.log(level, link["order_no"], msg, kind=kind)
 
     def _sync_parts(self, link: dict, detail: dict):
         """D365 这单的服务配件（办公室一加就列，不等发货）→ WorkPal 工单 Parts（Part Code、名称，Required = 确认数量 / 数量，
@@ -722,7 +744,7 @@ class WpSync:
         except NeedLogin:
             raise
         except Exception as e:  # noqa: BLE001 - 下一轮再试
-            self._warn_once("warn", link, f"parts:{rid}:{e}", tr('查 D365 配件失败：{{e}}', e=e))
+            self._warn_once("warn", link, f"parts:{rid}:{e}", tr('查 D365 配件失败：{{e}}', e=e), kind="parts")
             return None, None
         lines = {r["sp_id"]: r for r in self.db.q("SELECT * FROM wp_part_lines WHERE d365_id=?", (rid,))}
         wp_rows = self.wp.parts(job_id, detail)
@@ -741,19 +763,19 @@ class WpSync:
                 raise
             except Exception as e:  # noqa: BLE001
                 self._warn_once("warn", link, f"part-add:{p['id']}:{e}",
-                                tr('配件 {{no}} 列到 WorkPal 失败：{{e}}', no=p["part_no"], e=e))
+                                tr('配件 {{no}} 列到 WorkPal 失败：{{e}}', no=p["part_no"], e=e), kind="parts")
                 continue
             self.db.x("INSERT OR REPLACE INTO wp_part_lines(sp_id, d365_id, prt_id, code, qty) VALUES(?,?,?,?,?)",
                       (p["id"], rid, prt, p["part_no"], qty))
             lines[p["id"]] = {"sp_id": p["id"], "prt_id": prt}
             self.log("ok", link["order_no"], tr('配件 {{no}} {{name}} × {{qty}} 已列到 WorkPal 工单 Parts，等工程师填实际用量',
-                                                no=p["part_no"], name=p["name"], qty=format(qty, "g")))
+                                                no=p["part_no"], name=p["name"], qty=format(qty, "g")), kind="parts")
         ours = {r["prt_id"] for r in lines.values()}
         for w in wp_rows:
             if w["object_id"] not in ours:
                 label = " ".join(x for x in ((w.get("part_code") or "").strip(), (w.get("part_description") or "").strip()) if x)
                 self._warn_once("warn", link, "part-extra:" + w["object_id"],
-                                tr('WorkPal 工单上有配件「{{label}}」不是 D365 里的配件，没写进 D365，请办公室处理', label=label or w["object_id"]))
+                                tr('WorkPal 工单上有配件「{{label}}」不是 D365 里的配件，没写进 D365，请办公室处理', label=label or w["object_id"]), kind="parts")
         return d_parts, borrows
 
     def _write_consumption(self, link: dict, detail: dict, d_parts: list[dict] | None = None):
@@ -775,24 +797,24 @@ class WpSync:
             if not p or shipped <= 0:
                 why = tr('D365 里已没有这个配件') if not p else tr('还没发货')
                 self.log("warn", link["order_no"], tr('配件 {{code}} {{why}}，工程师填的用量 {{used}} 没写进 D365，请办公室核对',
-                                                      code=r["code"], why=why, used=format(used, "g")))
+                                                      code=r["code"], why=why, used=format(used, "g")), kind="parts")
                 continue
             if used > shipped:
                 self.log("warn", link["order_no"], tr('配件 {{code}} 填的用量 {{used}} 超过发货数量 {{qty}}，按 {{qty}} 记',
-                                                      code=r["code"], used=format(used, "g"), qty=format(shipped, "g")))
+                                                      code=r["code"], used=format(used, "g"), qty=format(shipped, "g")), kind="parts")
                 used = shipped
             try:
                 self.ops.set_consumption(r["sp_id"], used)
             except NeedLogin:
                 raise
             except Exception as e:  # noqa: BLE001 - 完工后这单不再同步，请人工补
-                self.log("error", link["order_no"], tr('配件 {{code}} 的消耗数量没能写进 D365：{{e}}，请在工作台手动填', code=r["code"], e=e))
+                self.log("error", link["order_no"], tr('配件 {{code}} 的消耗数量没能写进 D365：{{e}}，请在工作台手动填', code=r["code"], e=e), kind="parts")
                 continue
             self.db.x("UPDATE wp_part_lines SET used=? WHERE sp_id=?", (used, r["sp_id"]))
             if used == 0:
-                self.log("warn", link["order_no"], tr('工程师没填配件 {{code}} 的实际用量，D365 消耗记为 0（全部待归还），请办公室核对', code=r["code"]))
+                self.log("warn", link["order_no"], tr('工程师没填配件 {{code}} 的实际用量，D365 消耗记为 0（全部待归还），请办公室核对', code=r["code"]), kind="parts")
             else:
-                self.log("ok", link["order_no"], tr('配件 {{code}} 消耗 {{used}} 已写入 D365', code=r["code"], used=format(used, "g")))
+                self.log("ok", link["order_no"], tr('配件 {{code}} 消耗 {{used}} 已写入 D365', code=r["code"], used=format(used, "g")), kind="parts")
 
     def _parts_note(self, link: dict, parts: list[dict], borrows: dict):
         """D365 这单的配件和借料进度 → WorkPal 工单备注（英文，工程师在手机上看）。和上次写的一样就不再写；
@@ -816,10 +838,10 @@ class WpSync:
         except NeedLogin:
             raise
         except Exception as e:  # noqa: BLE001 - 只是通知，下一轮再试
-            self._warn_once("warn", link, f"part-note:{rid}:{e}", tr('配件进度写到 WorkPal 备注失败：{{e}}', e=e))
+            self._warn_once("warn", link, f"part-note:{rid}:{e}", tr('配件进度写到 WorkPal 备注失败：{{e}}', e=e), kind="parts")
             return
         self.db.x("INSERT OR REPLACE INTO wp_part_notes(d365_id, text, at) VALUES(?,?,datetime('now','localtime'))", (rid, text))
-        self.log("info", link["order_no"], tr('配件 / 借料进度已写到 WorkPal 备注'))
+        self.log("info", link["order_no"], tr('配件 / 借料进度已写到 WorkPal 备注'), kind="parts")
 
     def _complete(self, link: dict, cur: int, when: datetime) -> int:
         n = 0

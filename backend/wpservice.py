@@ -96,7 +96,7 @@ class Service:
                 raise ValueError(k)
             self.db.set_raw_setting(k, tokens[k])
         self.sync.state["need_login"] = ""
-        self.sync.log("ok", "", tr('WorkPal 登录已更新'))
+        self.sync.log("ok", "", tr('WorkPal 登录已更新'), kind="system")
         return {"logged_in": self.wp.status()["logged_in"]}
 
     def d365_login(self) -> dict:
@@ -113,7 +113,7 @@ class Service:
                 self.d365_auth.login(echo=lambda m: (echo(m), self.login_flow.update(message=m), show(m)))
                 self.login_flow.update(state="done", message=tr('D365 已登录'))
                 self.sync.state["need_login"] = ""
-                self.sync.log("ok", "", tr('D365 已登录'))
+                self.sync.log("ok", "", tr('D365 已登录'), kind="system")
             except Exception as e:  # noqa: BLE001
                 self.login_flow.update(state="failed", message=str(e)[:300])
                 got.set()

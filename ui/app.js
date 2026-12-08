@@ -2343,9 +2343,31 @@ function renderWp(st) {
       <td class="nowrap">${x.state === 'error' ? `<button data-wp-retry="${esc(x.d365_id)}">${t('重试')}</button>` : ''}${
         x.state === 'open' || x.state === 'error' ? `<button data-wp-stop="${esc(x.d365_id)}" title="${esc(t('这单不再同步，之后在 D365 里自己处理'))}">${t('停止同步')}</button>` : ''}</td></tr>`).join('') + '</tbody>'
     : `<tr><td class="empty">${ic('arrows-exchange')}${t('还没有同步的单。启用同步后，D365 派给试点工程师的新单会出现在这里。')}</td></tr>`;
-  const lv = {ok: '✓', warn: '!', error: '✗', info: '·'};
-  $('#wp-log').innerHTML = st.log.map(l => `<div class="lv-${esc(l.level)}">${esc(l.at.slice(5, 16))} ${lv[l.level] || ''} ${
-    l.order_no ? `<b>${esc(l.order_no)}</b> ` : ''}${esc(l.msg)}</div>`).join('') || esc(t('（暂无）'));
+  renderWpLog();
+}
+
+// 同步日志：按分类筛选（需要处理 = 警告和错误）、点订单号只看这一单，按天分组
+const WP_LOG_KINDS = [['order', '工单'], ['status', '状态'], ['parts', '配件'], ['note', '备注'], ['photo', '照片'], ['van', '用车'], ['system', '系统']];
+function renderWpLog() {
+  const all = (S.wpState && S.wpState.log) || [], f = S.wpLogFilter || (S.wpLogFilter = {kind: '', order: ''});
+  const byOrder = all.filter(l => !f.order || l.order_no === f.order);
+  const attention = l => l.level === 'warn' || l.level === 'error';
+  const count = k => byOrder.filter(l => k === 'attention' ? attention(l) : !k || l.kind === k).length;
+  const chip = (k, label) => `<button class="chip ${f.kind === k ? 'on' : ''}" data-log-kind="${k}">${esc(t(label))} <b>${count(k)}</b></button>`;
+  $('#wp-log-chips').innerHTML = chip('', '全部') + chip('attention', '需要处理')
+    + WP_LOG_KINDS.filter(([k]) => count(k)).map(([k, label]) => chip(k, label)).join('');
+  $('#wp-log-order').innerHTML = f.order ? `<button class="chip on" data-log-order="">${esc(t('只看 {{no}}', {no: f.order}))} ✕</button>` : '';
+  const rows = byOrder.filter(l => f.kind === 'attention' ? attention(l) : !f.kind || l.kind === f.kind);
+  const kindName = Object.fromEntries(WP_LOG_KINDS);
+  let day = '';
+  $('#wp-log').innerHTML = rows.map(l => {
+    const d = (l.at || '').slice(5, 10), head = d !== day ? `<div class="wl-day">${esc(d)}</div>` : '';
+    day = d;
+    return head + `<div class="wl wl-${esc(l.level)}"><span class="wl-time">${esc((l.at || '').slice(11, 16))}</span>
+      <span class="wl-kind wl-k-${esc(l.kind || '')}">${esc(t(kindName[l.kind] || '其他'))}</span>
+      ${l.order_no ? `<button class="wl-order mono" data-log-order="${esc(l.order_no)}" title="${esc(t('只看这一单'))}">${esc(l.order_no)}</button>` : '<span></span>'}
+      <span class="wl-msg">${esc(l.msg)}</span></div>`;
+  }).join('') || `<div class="muted">${esc(t('（暂无）'))}</div>`;
 }
 
 async function wpLogin(which) {
@@ -2539,6 +2561,11 @@ async function init() {
   $('#wp-form').onsubmit = saveWp;
   $('#wp-table').onclick = wpAction;
   $('#wp-where').onclick = e => { const b = e.target.closest('[data-wp-login]'); if (b) wpLogin(b.dataset.wpLogin); };
+  $('#wp-log-chips').onclick = e => { const b = e.target.closest('[data-log-kind]'); if (b) { S.wpLogFilter.kind = b.dataset.logKind; renderWpLog(); } };
+  $('#wp-log').onclick = $('#wp-log-order').onclick = e => {
+    const b = e.target.closest('[data-log-order]');
+    if (b) { S.wpLogFilter.order = b.dataset.logOrder; renderWpLog(); }
+  };
   $('#wp-quit').onclick = () => confirm(t('退出后不再同步 WorkPal，直到再次打开软件。确定退出？')) && api('quit_app').then(() => window.close());
   $('#q-open').onclick = () => api('open_url', 'https://bop-gsc.sanyglobal.com/dispath-center/scheduling-overview');
   $('#q-nodes').onclick = e => {
