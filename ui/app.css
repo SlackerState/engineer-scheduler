@@ -298,6 +298,8 @@ td.st-blank { color: var(--muted); }
 .check .bad { color: var(--bad); font-weight: 600; }
 .check.bad { background: var(--bad-soft); border-color: var(--bad-line); color: var(--bad); }
 .check.warn-box { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn); }
+.check.ok-box { background: var(--good-soft); border-color: var(--good-line); color: var(--good); }
+.mc-tb tr.muted td { color: var(--muted); }
 .log { margin: 0; max-height: 300px; overflow: auto; font-size: 12px; white-space: pre-wrap; color: var(--muted); font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 

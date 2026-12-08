@@ -653,6 +653,19 @@ class Api:
         self._sync.sync_parts([o["d365_id"]])
         return {**self.order_parts(oid), "submitted": code}
 
+    def material_change_info(self, oid, mid):
+        """借料单能不能申请变更、上面的配件行。"""
+        self._d365_order(oid)
+        return self._d365_call(self._d365.material_change_info, mid)
+
+    @_keeps_order
+    def request_material_change(self, oid, mid, lines, reason):
+        """申请变更借料单：删掉选中的配件行，提交 BPP 审批。"""
+        o = self._d365_order(oid)
+        r = self._d365_call(self._d365.request_material_change, mid, list(lines or []), reason or "")
+        self._sync.sync_parts([o["d365_id"]])
+        return {**self.order_parts(oid), "change": r}
+
     def refresh_order_parts(self, oid, quiet=False):
         """从 D365 重新读取这一单（工程师、状态、时间等）和它的配件、借料/归还单。
         quiet：打开详情时的自动刷新，失败就用本地数据。工单本身有变化时返回 order_changed，界面据此重新显示。"""

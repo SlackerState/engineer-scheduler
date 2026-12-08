@@ -1445,6 +1445,55 @@ function writeoffDialog(oid) {
 const erpHtml = m => m.sap_number ? `<div class="small">ERP <b class="mono">${esc(m.sap_number)}</b>${m.erp_status && m.erp_status !== '同步成功' ? ` <span class="muted">${esc(tt(m.erp_status))}</span>` : ''}</div>`
   : m.erp_status && [20, 30, 50].includes(m.status_code) ? `<div class="small muted">ERP ${esc(tt(m.erp_status))}${m.erp_message ? `: <span data-raw>${esc(m.erp_message.slice(0, 80))}</span>` : ''}</div>` : '';
 
+// 借料单变更：删减还没发货的配件。同 D365 借料单上的「变更」→ 变更明细里点「删除」→ Submit Approval；
+// 提交后走 BPP 审批，批准后 D365 从借料单上删掉这些配件
+function materialChangeDialog(oid, mid) {
+  modal(`<h2>${t('申请变更借料单')}</h2><div id="mc-body"><div class="empty">${t('正在从 D365 读取借料单…')}</div></div>
+    <div class="actions"><button data-close>${t('取消')}</button><button class="primary" id="mc-ok" disabled>${t('提交变更审批')}</button></div>`, async (box, close) => {
+    $('[data-close]', box).onclick = close;
+    const info = await safe(() => api('material_change_info', oid, mid));
+    if (!info) { close(); return; }
+    const marked = new Set((info.draft || {}).marked || []);
+    $('#mc-body', box).innerHTML = `
+      <p class="muted small" style="margin:0">${t('借料单')} <b class="mono">${esc(info.code)}</b> · ${esc(tt(info.status))} · ${esc(tt(info.shipment))}。
+        ${t('勾选要删掉的配件、填变更原因，提交后走 D365 的 BPP 审批，批准后 D365 从借料单上删掉这些配件。已发货的不能删；全部删掉等于整张借料单取消。')}</p>
+      ${info.blockers.length ? `<div class="check warn-box">${info.blockers.map(esc).join('<br>')}</div>` : ''}
+      ${info.draft ? `<div class="muted small">${ic('info-circle', 'sm')} ${esc(t('这张借料单已有还没提交的变更单 {{no}}，会接着用它', {no: info.draft.no}))}</div>` : ''}
+      <table class="grid compact mc-tb"><thead><tr><th></th><th>${t('行号')}</th><th>${t('配件')}</th><th>${t('数量')}</th><th>${t('发货')}</th></tr></thead><tbody>
+      ${info.lines.map(l => `<tr class="${l.deletable ? '' : 'muted'}"><td><input type="checkbox" data-line="${esc(l.line)}" ${l.deletable ? '' : 'disabled'} ${marked.has(l.line) ? 'checked' : ''}></td>
+        <td class="mono small">${esc(l.line)}</td><td><span class="mono small">${esc(l.part_no)}</span><div>${esc(l.name)}</div></td>
+        <td>${qty(l.qty)}</td><td class="small">${l.shipped ? esc(t('已发 {{n}}', {n: qty(l.shipped)})) : `<span class="muted">${t('未发货')}</span>`}</td></tr>`).join('')}</tbody></table>
+      <div class="form"><label>${t('变更原因')}<textarea id="mc-reason" rows="2" maxlength="500" placeholder="${t('例如：更换替代件 / 客户取消维修')}"></textarea></label></div>`;
+    const ok = $('#mc-ok', box);
+    const picked = () => [...box.querySelectorAll('[data-line]:checked')].map(c => c.dataset.line);
+    const refresh = () => {
+      const n = picked().length;
+      ok.disabled = !!info.blockers.length || !n || !$('#mc-reason', box).value.trim();
+      ok.textContent = n ? t('提交变更审批（删 {{n}} 个配件）', {n}) : t('提交变更审批');
+    };
+    box.addEventListener('input', refresh); box.addEventListener('change', refresh); refresh();
+    ok.onclick = async () => {
+      const lines = picked(), reason = $('#mc-reason', box).value.trim();
+      const names = info.lines.filter(l => lines.includes(l.line)).map(l => `${l.line} ${l.part_no} ${l.name} × ${qty(l.qty)}`);
+      const all = lines.length === info.lines.length;
+      if (!await ask(t('在 D365 申请变更借料单 {{code}}，删掉这些配件？', {code: info.code}) + '\n\n' + names.join('\n') + '\n\n' +
+        t('变更原因：{{r}}', {r: reason}) + '\n' + (all ? t('全部配件都删掉，审批通过后整张借料单会取消。') + '\n' : '') +
+        t('提交后走 BPP 审批，批准前借料单不变。'), t('提交变更审批'))) return;
+      ok.disabled = true; ok.textContent = t('正在建变更单并提交…（D365 生成明细要几秒）');
+      const res = await safe(() => api('request_material_change', oid, mid, lines, reason));
+      if (!res) { refresh(); return; }
+      const c = res.change;
+      loadOrderParts(oid);
+      $('#mc-body', box).innerHTML = `<div class="check ok-box">${ic('circle-check')} ${esc(t('已提交变更单 {{no}}：{{s}} · {{a}}', {no: c.no, s: tt(c.status), a: tt(c.approval)}))}
+        <div class="small">${esc(t('删掉的配件：{{x}}', {x: c.deleted.join('、')}))}</div>
+        <div class="small muted">${t('审批通过后 D365 会从借料单上删掉这些配件，配件页刷新后可以看到。')}</div></div>
+        <button class="link" id="mc-open">${ic('external-link', 'sm')} ${t('在 D365 打开变更单')}</button>`;
+      $('#mc-open', box).onclick = () => api('open_url', c.link);
+      ok.hidden = true; $('[data-close]', box).textContent = t('关闭');
+    };
+  }, {sticky: true});
+}
+
 // 借料单信息：同 D365 借料单「常规」页。已创建 / 已拒绝时可改订单类型、订单原因、仓库、出库方式、接受部分装运、
 // 申请原因，然后提交审批。前四项必填，空着的按英国通常的填法预选（向子公司借料 / 紧急备件 / England Parts WH / 子公司出库）
 function materialDialog(oid, mid) {
@@ -1586,6 +1635,8 @@ async function loadOrderParts(oid, refresh) {
   const canWriteoff = (S.curOrder || {}).d365_status_code === 110 && !r.stale;
   // 「申请备件」生成的借料单订单类型可能还空着，也要能填写提交
   const toSubmit = r.materials.filter(m => (m.type_code == null || [10, 20, 40].includes(m.type_code)) && [10, 40].includes(m.status_code));
+  // 借料单变更（删减配件）：同 D365，借料单已批准、上面还有没发货的配件
+  const changeMats = r.stale ? [] : r.materials.filter(m => m.status_code === 30 && r.parts.some(p => p.material_id === m.id && !p.shipped_qty));
   box.innerHTML = `
     <div class="row"><span class="muted small">${t('共 {{n}} 个配件 · 收费 {{c}} 个，合计', {n: r.parts.length, c: charged.length})} <b>${money(r.charge_total, r.currency)}</b></span>
       <span id="od-parts-sync" class="muted small ${r.stale ? 'warn' : ''}" title="${esc(r.stale_detail || '')}">${esc(r.stale || '')}</span>
@@ -1617,6 +1668,10 @@ async function loadOrderParts(oid, refresh) {
       ? '<button id="od-borrow-email" style="margin-left:auto" title="借料单已拿到 ERP 号，生成发给仓库的邮件">借料邮件</button>' : ''}</div>` + r.borrows.map(b => `<div class="row">${stateBadge(b.state)}
       <a class="lnk mono" data-open="${esc((r.materials.find(m => m.id === b.id) || {}).d365_link || '')}">${esc(b.code)} ${ic('external-link', 'sm')}</a>${shipHtml(b)}
       <span class="muted small">${t('剩余 {{n}} 件', {n: qty(b.remaining)})} · ${esc(tt(b.return_status || ''))}${b.returns.length ? ' · ' + t('归还单') + ' ' + b.returns.map(x => esc(x.code) + ' (' + esc(x.status) + ')').join(', ') : ''}</span>${erpHtml(b)}</div>`).join('') : ''}
+    ${changeMats.length ? `<div class="sec small">${t('借料单变更')}</div>` + changeMats.map(m => `<div class="row">
+      <span class="badge b-处理中">${esc(tt(m.status))}</span><a class="lnk mono" data-open="${esc(m.d365_link || '')}">${esc(m.code)} ${ic('external-link', 'sm')}</a>
+      <span class="muted small">${t('{{n}} 个配件还没发货，可以申请删减（走 D365 借料单变更 + BPP 审批）', {n: r.parts.filter(p => p.material_id === m.id && !p.shipped_qty).length})}</span>
+      <button data-change-mat="${esc(m.id)}" style="margin-left:auto">${t('申请变更')}</button></div>`).join('') : ''}
     ${(r.writeoffs || []).length ? '<div class="sec small">核销单</div>' + r.writeoffs.map(w => `<div class="row">
       <span class="badge bs-已用完">${esc(w.type || '核销')}</span><span class="mono">${esc(w.code)}</span>
       <span class="muted small">${esc((w.created || '').slice(0, 10))}${w.material_code ? ' · ' + t('借料单') + ' ' + esc(w.material_code) : ''}</span>
@@ -1662,6 +1717,7 @@ async function loadOrderParts(oid, refresh) {
       return;
     }
     if (e.target.dataset.submitMat) { submitMaterial(oid, e.target.dataset.submitMat); return; }
+    if (e.target.dataset.changeMat) { materialChangeDialog(oid, e.target.dataset.changeMat); return; }
     if (e.target.dataset.editMat) { materialDialog(oid, e.target.dataset.editMat); return; }
     if (!e.target.matches('[data-save-cq]')) return;
     const tr = e.target.closest('tr[data-part]'), inp = $('input.cq', tr);

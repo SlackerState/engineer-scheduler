@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -60,6 +61,21 @@ NODE_NAMES = {10: "已创建", 15: "已取消", 20: "已派工", 70: "已接收"
               85: "离开仓库", 90: "已到达", 95: "开始维修", 96: "暂停维修", 100: "现场完工", 105: "提交审批",
               110: "服务完工", 130: "远程完工", 140: "异常完工", 150: "逾期暂停服务", 160: "逾期让步申请"}
 TRAVEL_START, ARRIVED, REPAIR_START = 75, 90, 95
+# 借料单变更
+MATERIAL_APPROVED = 30           # 借料单「已批准」才能变更
+CHANGE_SUBMITTED = 20            # 变更订单状态：10 创建、20 提交、30 已完成、40 已取消、50 已作废
+CHANGE_DELETE = 2                # 变更明细「变更类型」：1 调减、2 删除
+# 新建变更单时从借料单抄的字段（同借料单「变更」按钮带到新表单的字段）
+CHANGE_COPY_FIELDS = ["mcs_type", "mcs_reasonforapplication", "mcs_approvaltime", "mcs_orderreason", "mcs_shipmentstatus",
+                      "mcs_materialdocnumber", "mcs_deliverymanagerno", "mcs_supplycategory", "mcs_whethertoinventorysufficient",
+                      "mcs_outboundmethod", "mcs_extenddeliverydtatus", "mcs_daysdelayed", "mcs_freeordercreatedsuccessfully",
+                      "mcs_estimatedreturntime", "mcs_whethertogenerateatransferorder", "mcs_supplymethod", "mcs_returnmaterialstatus",
+                      "mcs_changereason", "mcs_sapnumber", "mcs_issendedscm", "mcs_iscreatedguaranteeorder", "mcs_issendnotice"]
+CHANGE_COPY_LOOKUPS = {"mcs_seller": "accounts", "mcs_customer": "accounts", "mcs_factory": "mcs_factories",
+                       "mcs_warehouse": "mcs_warehouses", "mcs_region": "mcs_regions", "mcs_serviceorderid": "mcs_serviceorders",
+                       "mcs_fullmaintenanceorderid": "mcs_fullmaintenanceorders", "mcs_claimbu": "mcs_bus", "mcs_buid": "mcs_bus",
+                       "mcs_costcenter": "mcs_factorycostcenters", "mcs_countryid": "mcs_countries", "mcs_partorder": "mcs_spmorders",
+                       "mcs_accessteam": "teams"}
 TRAVEL_STOP = {73, 90}                   # 路途到这些节点为止
 WORK_STOP = {15, 73, 75, 96, 100, 130, 140}  # 现场工作到这些节点为止（暂停维修、再出发、现场完工等）
 
@@ -888,6 +904,118 @@ class D365:
         self.browser.fetch_json(self.base, self._api(f"mcs_repairmaterialorders({mid})"), method="PATCH",
                                 body={"mcs_orderstatus": 20}, headers={"If-Match": "*"})
         return chk["code"]
+
+    # ---------- 借料单变更：删减配件（同借料单上的「变更」和变更单上的「删除」「Submit Approval」） ----------
+    # 只有已批准的借料单能变更（mcs_repairmaterialorder.js）；点「变更」先调 SCM 校验，再新建变更单，表头抄借料单的字段；
+    # D365 后台（RepairMaterialOrderChangePostAsyncCreatePlugin）把借料单每一行抄进变更明细；要删的行点「删除」=
+    # 明细「变更类型」= 2（单价清 0）；提交 = 变更订单状态改为 20，D365 随后发起 BPP 审批，批准后删掉这些行
+    def material_change_info(self, mid: str) -> dict:
+        """能不能申请变更、借料单上的配件行（已发货的不能删）、还没提交的变更单（有就接着用）。"""
+        m = self.browser.fetch_json(self.base, self._api(
+            f"mcs_repairmaterialorders({mid})?$select=mcs_code,mcs_orderstatus,mcs_shipmentstatus"))
+        code = m.get("mcs_code") or ""
+        blockers = []
+        if m.get("mcs_orderstatus") != MATERIAL_APPROVED:
+            blockers.append(tr('借料单 {{code}} 当前是「{{s}}」，D365 只允许已批准的借料单申请变更',
+                               code=code, s=m.get("mcs_orderstatus" + FV) or m.get("mcs_orderstatus")))
+        flt = f"_mcs_borroworder_value eq {mid} and statecode eq 0 and (mcs_changeorderstatus eq 10 or mcs_changeorderstatus eq 20)"
+        draft = None
+        for c in self.browser.fetch_json(self.base, self._api(
+                f"mcs_repairmaterialorderchanges?$select=mcs_name,mcs_changeorderstatus,mcs_approvalstatus&$filter={quote(flt)}")).get("value", []):
+            if c.get("mcs_changeorderstatus") == CHANGE_SUBMITTED:
+                blockers.append(tr('借料单 {{code}} 已有变更单 {{no}} 在审批中，等审批完再申请', code=code, no=c.get("mcs_name")))
+            else:
+                cid = c["mcs_repairmaterialorderchangeid"]
+                marked = [d.get("mcs_name") for d in self.get_all(
+                    "mcs_repairmaterialorderchangedetails?$select=mcs_name,mcs_changetype"
+                    f"&$filter={quote(f'_mcs_repairmaterialorderchange_value eq {cid}')}") if d.get("mcs_changetype")]
+                draft = {"id": cid, "no": c.get("mcs_name") or "", "marked": marked}
+        rows = self.get_all("mcs_serviceparts?$select=mcs_name,_mcs_part_value,mcs_partfullname,mcs_quantity,mcs_shipmentquantity"
+                            f"&$filter={quote(f'_mcs_repairmaterialorderid_value eq {mid}')}&$orderby=mcs_name")
+        lines = [{"line": r.get("mcs_name") or "", "part_no": str(_fv(r, "_mcs_part_value") or ""), "name": r.get("mcs_partfullname") or "",
+                  "qty": r.get("mcs_quantity") or 0, "shipped": r.get("mcs_shipmentquantity") or 0,
+                  "deletable": not r.get("mcs_shipmentquantity")} for r in rows]
+        if not any(x["deletable"] for x in lines) and not blockers:
+            blockers.append(tr('借料单 {{code}} 上的配件都已发货，不能再删减', code=code))
+        return {"id": mid, "code": code, "status": str(m.get("mcs_orderstatus" + FV) or ""),
+                "shipment": str(m.get("mcs_shipmentstatus" + FV) or ""), "blockers": blockers, "draft": draft, "lines": lines}
+
+    def request_material_change(self, mid: str, lines: list[str], reason: str) -> dict:
+        """申请变更借料单：删掉这几行（行号）。建变更单（或接着用还没提交的那张）→ 等 D365 生成明细 → 标「删除」→ 提交审批。"""
+        info = self.material_change_info(mid)
+        if info["blockers"]:
+            raise RuntimeError("；".join(info["blockers"]))
+        reason = (reason or "").strip()
+        if not reason:
+            raise RuntimeError(tr('请填写变更原因'))
+        by_line = {x["line"]: x for x in info["lines"]}
+        chosen = [by_line[n] for n in dict.fromkeys(lines or []) if n in by_line]
+        if not chosen:
+            raise RuntimeError(tr('请选择要删除的配件'))
+        shipped = [x for x in chosen if not x["deletable"]]
+        if shipped:
+            raise RuntimeError(tr('已发货的配件不能删减：{{x}}', x=join(f"{x['line']} {x['name']}" for x in shipped)))
+        if info["draft"]:
+            cid, no = info["draft"]["id"], info["draft"]["no"]
+            self.browser.fetch_json(self.base, self._api(f"mcs_repairmaterialorderchanges({cid})"), method="PATCH",
+                                    body={"mcs_borrowchangereason": reason}, headers={"If-Match": "*"})
+        else:
+            # 同借料单「变更」按钮：先让 SCM 校验能不能变更
+            res = self._action("mcs_repairmaterialchangeorderverifybyscmapi", {"data": json.dumps({"id": mid, "operatorType": "1"})})
+            if isinstance(res, dict) and "Result" in res and not res.get("Result"):
+                raise RuntimeError(tr('SCM 不允许变更：{{msg}}', msg=res.get("Description") or ""))
+            body = self._change_header(mid, reason)
+            c = self.browser.fetch_json(self.base, self._api("mcs_repairmaterialorderchanges?$select=mcs_repairmaterialorderchangeid,mcs_name"),
+                                        method="POST", body=body, headers={"Prefer": "return=representation"})
+            cid, no = c["mcs_repairmaterialorderchangeid"], c.get("mcs_name") or ""
+        details = self._wait_change_details(cid)
+        if not details:
+            raise RuntimeError(tr('变更单 {{no}} 已建好，但 D365 还没生成变更明细；稍后再点一次「申请变更」会接着用这张单', no=no))
+        det = {d.get("mcs_name"): d for d in details}
+        # 接着用的变更单上已经标了删除 / 调减、这次又没选的行：提交后 D365 也会改它们，所以先让人确认
+        extra = [n for n, d in det.items() if d.get("mcs_changetype") and n not in {x["line"] for x in chosen}]
+        if extra:
+            raise RuntimeError(tr('变更单 {{no}} 上这些行已标了删除或调减：{{x}}；要一起删就勾上，不删请到 D365 里处理', no=no, x=join(extra)))
+        missing = [x for x in chosen if x["line"] not in det]
+        if missing:
+            raise RuntimeError(tr('变更单 {{no}} 的明细里没有这些行：{{x}}', no=no, x=join(x["line"] for x in missing)))
+        for x in chosen:
+            self.browser.fetch_json(self.base, self._api(f"mcs_repairmaterialorderchangedetails({det[x['line']]['mcs_repairmaterialorderchangedetailid']})"),
+                                    method="PATCH", body={"mcs_changetype": CHANGE_DELETE, "mcs_price": 0}, headers={"If-Match": "*"})
+        # 同变更单「Submit Approval」：变更订单状态改为提交，D365 随后发起 BPP 审批
+        self.browser.fetch_json(self.base, self._api(f"mcs_repairmaterialorderchanges({cid})"), method="PATCH",
+                                body={"mcs_changeorderstatus": CHANGE_SUBMITTED}, headers={"If-Match": "*"})
+        h = self.browser.fetch_json(self.base, self._api(
+            f"mcs_repairmaterialorderchanges({cid})?$select=mcs_name,mcs_changeorderstatus,mcs_approvalstatus"))
+        return {"id": cid, "no": h.get("mcs_name") or no, "status": str(h.get("mcs_changeorderstatus" + FV) or ""),
+                "approval": str(h.get("mcs_approvalstatus" + FV) or ""), "deleted": [f"{x['line']} {x['name']}" for x in chosen],
+                "link": f"{self.base}/main.aspx?pagetype=entityrecord&etn=mcs_repairmaterialorderchange&id={cid}"}
+
+    def _change_header(self, mid: str, reason: str) -> dict:
+        """变更单表头：同借料单「变更」按钮，从借料单抄这些字段（空的不抄）。"""
+        sel = ",".join(CHANGE_COPY_FIELDS + [f"_{k}_value" for k in CHANGE_COPY_LOOKUPS])
+        m = self.browser.fetch_json(self.base, self._api(f"mcs_repairmaterialorders({mid})?$select={sel}"))
+        body = {k: m[k] for k in CHANGE_COPY_FIELDS if m.get(k) is not None}
+        for k, entity_set in CHANGE_COPY_LOOKUPS.items():
+            v = m.get(f"_{k}_value")
+            if v:
+                body[f"{k}@odata.bind"] = f"/{entity_set}({v})"
+        body.update({"mcs_borroworder@odata.bind": f"/mcs_repairmaterialorders({mid})",
+                     "mcs_borrowchangereason": reason, "mcs_scraporder": False})
+        return body
+
+    def _wait_change_details(self, cid: str, tries: int = 30, gap: float = 2.0) -> list[dict]:
+        """等 D365 后台生成变更明细（一般几秒），表头「明细已创建」为是且有明细才算好。"""
+        for i in range(tries):
+            h = self.browser.fetch_json(self.base, self._api(f"mcs_repairmaterialorderchanges({cid})?$select=mcs_isdetailcreate"))
+            if h.get("mcs_isdetailcreate"):
+                rows = self.get_all("mcs_repairmaterialorderchangedetails?$select=mcs_name,mcs_changetype"
+                                    f"&$filter={quote(f'_mcs_repairmaterialorderchange_value eq {cid}')}")
+                if rows:
+                    return rows
+            if i < tries - 1:
+                time.sleep(gap)
+        return []
 
     def progress_for(self, order_ids: list[str]) -> list[dict]:
         return [normalize_progress(r) for r in

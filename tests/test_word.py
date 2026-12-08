@@ -207,3 +207,124 @@ class FaultCodes(unittest.TestCase):
             self.assertEqual(s.children("TH1440CF0830", nodes[1]), [])
         sent = f.call_args.args[1]
         self.assertEqual((sent["partCode"], sent["parentPartVersion"], sent["id"], sent["belongLevel"]), ("STH011392814", "A.A-1.3", "2", 2))
+
+
+class MaterialChange(unittest.TestCase):
+    """申请变更借料单（删减配件）：同 D365 借料单「变更」→ 变更明细点「删除」→ Submit Approval。"""
+
+    def setup(self, status=30, parts=None, changes=None, details=None, scm_ok=True, detail_ready=True):
+        self.order = {"mcs_code": "BC1", "mcs_orderstatus": status, "mcs_orderstatus" + FV: "已批准" if status == 30 else "创建",
+                      "mcs_shipmentstatus" + FV: "未发货", "mcs_type": 10, "mcs_reasonforapplication": None,
+                      "_mcs_customer_value": "a1", "_mcs_serviceorderid_value": "so1", "_mcs_warehouse_value": None}
+        self.parts = parts if parts is not None else [
+            {"mcs_name": "0010", "_mcs_part_value" + FV: "P1", "mcs_partfullname": "Filter", "mcs_quantity": 2, "mcs_shipmentquantity": None},
+            {"mcs_name": "0020", "_mcs_part_value" + FV: "P2", "mcs_partfullname": "Pump", "mcs_quantity": 1, "mcs_shipmentquantity": 1},
+            {"mcs_name": "0030", "_mcs_part_value" + FV: "P3", "mcs_partfullname": "Seal", "mcs_quantity": 4, "mcs_shipmentquantity": 0}]
+        self.changes = changes or []
+        self.details = details if details is not None else [
+            {"mcs_repairmaterialorderchangedetailid": f"d{n}", "mcs_name": n, "mcs_changetype": None} for n in ("0010", "0020", "0030")]
+        self.scm_ok, self.detail_ready, self.writes = scm_ok, detail_ready, []
+
+        def fetch(base, url, method="GET", body=None, headers=None):
+            if method != "GET":
+                self.writes.append((method, url.split("/v9.2/")[1], body))
+            if "verifybyscmapi" in url:
+                return {"Result": json.dumps({"Result": self.scm_ok, "Description": "已发货"})}
+            if method == "PATCH":
+                return {}
+            if "mcs_repairmaterialorderchangedetails" in url:
+                return {"value": self.details}
+            if "mcs_repairmaterialorderchanges(" in url:
+                if "mcs_isdetailcreate" in url:
+                    return {"mcs_isdetailcreate": self.detail_ready}
+                return {"mcs_name": "BCG1", "mcs_changeorderstatus" + FV: "提交", "mcs_approvalstatus" + FV: "待处理"}
+            if "mcs_repairmaterialorderchanges" in url:
+                if method == "POST":
+                    return {"mcs_repairmaterialorderchangeid": "c1", "mcs_name": "BCG1"}
+                return {"value": self.changes}
+            if "mcs_repairmaterialorders(" in url:
+                return self.order
+            if "mcs_serviceparts" in url:
+                return {"value": self.parts}
+            raise AssertionError(url)
+
+        browser = mock.Mock()
+        browser.fetch_json.side_effect = fetch
+        return D365(browser, lambda: {"d365_url": "https://x.crm4.dynamics.com"})
+
+    def test_info_lists_lines_and_only_unshipped_are_deletable(self):
+        info = self.setup().material_change_info("m1")
+        self.assertEqual(info["blockers"], [])
+        self.assertEqual([(x["line"], x["part_no"], x["deletable"]) for x in info["lines"]],
+                         [("0010", "P1", True), ("0020", "P2", False), ("0030", "P3", True)])
+
+    def test_blockers(self):
+        # 没批准、已有提交的变更单在审批、全部都发了货：都不能申请
+        self.assertTrue(self.setup(status=10).material_change_info("m1")["blockers"])
+        sub = [{"mcs_repairmaterialorderchangeid": "c0", "mcs_name": "BCG0", "mcs_changeorderstatus": 20}]
+        self.assertIn("BCG0", self.setup(changes=sub).material_change_info("m1")["blockers"][0])
+        shipped = [{"mcs_name": "0010", "mcs_quantity": 1, "mcs_shipmentquantity": 1}]
+        self.assertTrue(self.setup(parts=shipped).material_change_info("m1")["blockers"])
+        d = self.setup(status=10)
+        with self.assertRaises(RuntimeError):
+            d.request_material_change("m1", ["0010"], "x")
+        self.assertEqual(self.writes, [])
+
+    def test_request_creates_change_marks_lines_and_submits(self):
+        d = self.setup()
+        with mock.patch("backend.d365.time.sleep"):
+            r = d.request_material_change("m1", ["0010", "0030", "0010"], "  客户取消  ")
+        verify, create, *patches = self.writes
+        self.assertIn("verifybyscmapi", verify[1])
+        self.assertEqual(json.loads(verify[2]["data"]), {"id": "m1", "operatorType": "1"})
+        self.assertEqual(create[0], "POST")
+        body = create[2]
+        self.assertEqual(body["mcs_borroworder@odata.bind"], "/mcs_repairmaterialorders(m1)")
+        self.assertEqual((body["mcs_borrowchangereason"], body["mcs_type"]), ("客户取消", 10))
+        self.assertEqual(body["mcs_customer@odata.bind"], "/accounts(a1)")
+        self.assertEqual(body["mcs_serviceorderid@odata.bind"], "/mcs_serviceorders(so1)")
+        self.assertNotIn("mcs_reasonforapplication", body, "空字段不抄")
+        self.assertNotIn("mcs_warehouse@odata.bind", body)
+        self.assertEqual([(m, u, b) for m, u, b in patches], [
+            ("PATCH", "mcs_repairmaterialorderchangedetails(d0010)", {"mcs_changetype": 2, "mcs_price": 0}),
+            ("PATCH", "mcs_repairmaterialorderchangedetails(d0030)", {"mcs_changetype": 2, "mcs_price": 0}),
+            ("PATCH", "mcs_repairmaterialorderchanges(c1)", {"mcs_changeorderstatus": 20})])
+        self.assertEqual((r["no"], r["deleted"]), ("BCG1", ["0010 Filter", "0030 Seal"]))
+
+    def test_rejects_bad_input_before_writing(self):
+        for lines, reason in ((["0010"], " "), ([], "x"), (["9999"], "x"), (["0020"], "x")):  # 没原因 / 没选 / 不存在 / 已发货
+            d = self.setup()
+            with self.assertRaises(RuntimeError):
+                d.request_material_change("m1", lines, reason)
+            self.assertEqual(self.writes, [])
+
+    def test_scm_refusal_stops_before_create(self):
+        d = self.setup(scm_ok=False)
+        with self.assertRaisesRegex(RuntimeError, "已发货"):
+            d.request_material_change("m1", ["0010"], "x")
+        self.assertEqual(len(self.writes), 1)
+
+    def test_reuses_unsubmitted_draft(self):
+        draft = [{"mcs_repairmaterialorderchangeid": "c9", "mcs_name": "BCG9", "mcs_changeorderstatus": 10}]
+        d = self.setup(changes=draft)
+        self.assertEqual(d.material_change_info("m1")["draft"], {"id": "c9", "no": "BCG9", "marked": []})
+        d.request_material_change("m1", ["0010"], "x")
+        self.assertEqual([(m, u) for m, u, _ in self.writes], [
+            ("PATCH", "mcs_repairmaterialorderchanges(c9)"),  # 只改原因，不再建新单、不再调 SCM 校验
+            ("PATCH", "mcs_repairmaterialorderchangedetails(d0010)"), ("PATCH", "mcs_repairmaterialorderchanges(c9)")])
+
+    def test_draft_with_other_marked_lines_needs_confirmation(self):
+        draft = [{"mcs_repairmaterialorderchangeid": "c9", "mcs_name": "BCG9", "mcs_changeorderstatus": 10}]
+        det = [{"mcs_repairmaterialorderchangedetailid": "d1", "mcs_name": "0010", "mcs_changetype": None},
+               {"mcs_repairmaterialorderchangedetailid": "d3", "mcs_name": "0030", "mcs_changetype": 1}]
+        d = self.setup(changes=draft, details=det)
+        self.assertEqual(d.material_change_info("m1")["draft"]["marked"], ["0030"])
+        with self.assertRaisesRegex(RuntimeError, "0030"):
+            d.request_material_change("m1", ["0010"], "x")
+        self.assertFalse(any(m == "PATCH" and "details" in u for m, u, _ in self.writes))
+
+    def test_details_not_generated_yet(self):
+        d = self.setup(detail_ready=False)
+        with mock.patch("backend.d365.time.sleep"), self.assertRaisesRegex(RuntimeError, "BCG1"):
+            d.request_material_change("m1", ["0010"], "x")
+        self.assertFalse(any("changeorderstatus" in json.dumps(b or {}) for _, _, b in self.writes), "没明细不提交")
