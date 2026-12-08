@@ -62,7 +62,7 @@ DEFAULT_SETTINGS = {
     "schedule_days": 14,
     # WorkPal 同步（工程师只用 WorkPal，软件跟着写 D365）
     "wp_enabled": False,
-    "wp_engineers": "Lee Ryan",     # 试点工程师（D365 人员名），多个用逗号
+    "wp_engineers": "Lee Ryan",     # 试点工程师（D365 人员名），多个用逗号；WorkPal 里名字不同写「D365 名=WorkPal 名」
     "wp_interval_sec": 60,
     "wp_since": "",                 # 只同步这个时间之后派工的单（UTC ISO），第一次启用时自动填
     "wp_vehicle": True,             # 出发时在 D365 领车（用车申请 + 领用记录），完工时还车（里程取 Van Mileage 备注）

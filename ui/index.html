@@ -185,7 +185,7 @@
       <label>同步服务端所在服务器（SSH 地址，如 ubuntu@1.2.3.4；留空 = 在这台电脑上同步）<input name="wp_server" data-local></label>
       <label>SSH 密钥文件<input name="wp_server_key" data-local placeholder="/Users/…/key.pem"></label>
       <label class="chk"><input name="wp_enabled" type="checkbox"> 启用 WorkPal 同步（只同步启用之后派工的单）</label>
-      <label>试点工程师（D365 里的名字，多个用逗号）<input name="wp_engineers" placeholder="Lee Ryan"></label>
+      <label>试点工程师（D365 里的名字，多个用逗号；WorkPal 里名字不同时写 D365 名字=WorkPal 名字）<input name="wp_engineers" placeholder="Lee Ryan, Charles Winzar=Charlie Winzar"></label>
       <label>每隔多少秒查一次<input name="wp_interval_sec" type="number" min="30"></label>
       <label class="chk"><input name="wp_auto_accept" type="checkbox"> 派单后自动接单（D365 马上写「接收」，时间是派工时间，操作人是工程师；不勾则等工程师在 WorkPal 点 Received）</label>
       <label class="chk"><input name="wp_vehicle" type="checkbox"> 出发时自动领车、完工时自动还车（在 D365 建用车申请和领还车记录；工程师已在 App 里领过车的单不管）</label>

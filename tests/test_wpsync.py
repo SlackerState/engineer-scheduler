@@ -6,9 +6,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from backend import fieldops as F
+from backend import inspectionops as I
 from backend.db import DB
 from backend.workpal import _enc_params, norm_name, postcode, uk_local, utc
-from backend.wpsync import WpSync
+from backend.wpsync import WpSync, engineer_names, file_type, name_key
 
 ENG_WP, OFFICE_WP = "USR-eng", "USR-office"
 T0 = 1_780_000_000  # 2026-05-28（英国夏令时）
@@ -34,16 +35,16 @@ class Helpers(unittest.TestCase):
         self.assertEqual(utc("0"), None)
 
 
-class FakeOps:
-    def __init__(self):
+class FakeOps(F.FieldOps):
+    def __init__(self):  # 不连 D365：状态码、node_name 等用 FieldOps 的
         self.status, self.calls, self.dates = 20, [], []
 
     def order(self, rid):
         return {"mcs_serviceorderid": rid, "mcs_orderstatus": self.status, "_mcs_engineer_value": "P1",
                 "mcs_ordertype": getattr(self, "order_type", None), "mcs_ispassed": getattr(self, "passed", False),
                 "mcs_dispatchdate": getattr(self, "dispatch", None), "_mcs_servicevehicleid_value": getattr(self, "order_vehicle", None),
-                "mcs_setofftime": "2026-05-28T08:30:00Z" if self.status >= F.DEPARTED else None,
-                "mcs_onsitecompletiondate": "2026-05-28T12:00:00Z" if self.status >= F.ONSITE_DONE else None}
+                "mcs_setofftime": "2026-05-28T08:30:00Z" if self.status >= self.DEPARTED else None,
+                "mcs_onsitecompletiondate": "2026-05-28T12:00:00Z" if self.status >= self.ONSITE_DONE else None}
 
     caller = ""
     callers: list = []
@@ -61,16 +62,16 @@ class FakeOps:
         self.callers = [*self.callers, self.caller]
         self.status = status
 
-    def accept(self, rid): self._go("accept", F.ACCEPTED)
+    def accept(self, rid): self._go("accept", self.ACCEPTED)
     def pass_risk_assessment(self, rid):
         self.calls.append(("risk_pass",))
         self.passed = True
-    def set_off(self, rid, lat=None, lng=None): self._go("set_off", F.DEPARTED)
-    def arrive(self, rid, km=None, lat=None, lng=None): self._go("arrive", F.ARRIVED)
-    def pause(self, rid, reason, when): self._go("pause", F.PAUSE_REPAIR, reason)
-    def resume(self, rid, when): self._go("resume", F.ARRIVED)
-    def complete(self, rid, hours=None): self._go("complete", F.ONSITE_DONE, hours)
-    def add_progress(self, rid, text, when): self.calls.append(("progress", text))
+    def set_off(self, rid, lat=None, lng=None): self._go("set_off", self.DEPARTED)
+    def arrive(self, rid, km=None, lat=None, lng=None): self._go("arrive", self.ARRIVED)
+    def pause(self, rid, reason, when): self._go("pause", self.PAUSE, reason)
+    def resume(self, rid, when): self._go("resume", self.ARRIVED)
+    def complete(self, rid, hours=None): self._go("complete", self.ONSITE_DONE, hours)
+    def add_progress(self, rid, text, when, order_no=""): self.calls.append(("progress", text))
     def upload_file(self, rid, name, data, ftype):
         self.calls.append(("upload", name, data, ftype))
         return "F-" + name
@@ -100,6 +101,23 @@ class FakeOps:
         self.dates.append((status, when, user_id, set_field))
 
     status_name = staticmethod(F.FieldOps.status_name)
+
+
+class FakeCoOps(FakeOps):
+    """检验单：状态码、能不能暂停、代理商模式不出发到达，同 InspectionOps。"""
+    KIND, ENTITY = "co", "mcs_consultationorder"
+    ACCEPTED, DEPARTED, ARRIVED, PAUSE, ONSITE_DONE, CANCELLED = I.ACCEPTED, I.DEPARTED, I.ARRIVED, None, I.ONSITE_DONE, I.CANCELLED
+    HAS_PARTS = HAS_VEHICLE = False
+    node_name = staticmethod(I.InspectionOps.node_name)
+    travel_needed = I.InspectionOps.travel_needed
+    mode = 10
+
+    def order(self, rid):
+        return {**super().order(rid), "_kind": "co", "mcs_serviceordermode": self.mode}
+
+    def prepare_complete(self, rid):
+        self._go("pass_items", self.status)
+        return "3 个没填结果的检查项已写成 PASSED"
 
 
 class FakeWp:
@@ -337,6 +355,112 @@ class Pull(unittest.TestCase):
         self.sync._pull(self.link())
         self.assertNotIn("complete", [c[0] for c in self.ops.calls])
         self.assertEqual(self.link()["retries"], 1)
+
+class InspectionPull(unittest.TestCase):
+    """检验单（Charlie 的 PDI）：接收 → 出发 → 到达 → 检查项默认通过 → 现场完工，状态码是检验单的。"""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = DB(Path(self.tmp.name) / "t.db")
+        self.sync = WpSync(self.db, d365=None, wp=None)
+        self.sync.ops = FakeOps()
+        self.sync.co_ops = self.ops = FakeCoOps()
+        self.db.x("INSERT INTO wp_links(d365_id, order_no, engineer, personnel_id, user_id, wp_job_id, wp_user_id, kind)"
+                  " VALUES('C1', '5226120889', 'Winzar Charles', 'P1', 'SYS2', 'JOB-2', ?, 'co')", (ENG_WP,))
+        self.db.save_settings({"wp_auto_accept": False, "wp_vehicle": True})
+
+    def tearDown(self):
+        self.db.conn.close()
+        self.tmp.cleanup()
+
+    def link(self):
+        return self.db.one("SELECT * FROM wp_links WHERE d365_id='C1'")
+
+    def test_pdi_visit(self):
+        log = [act(2, 69), act(3, 74), act(4, 255), act(5, 76),
+               act(6, 27, related_id="NOT-1", action="Charlie Winzar added a General note.")]
+        self.sync.wp = FakeWp(log, done_ts=str(T0 + 6000))
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off", "arrive", "progress", "pass_items", "complete"])
+        self.assertEqual(set(self.ops.callers), {"SYS2"})  # 都代表工程师写
+        self.assertEqual([d[0] for d in self.ops.dates], [I.ACCEPTED, I.DEPARTED, I.ARRIVED, I.ONSITE_DONE])
+        link = self.link()
+        self.assertEqual((link["state"], link["d365_status"]), ("done", I.ONSITE_DONE))
+        msgs = [r["msg"] for r in self.sync.logs()]
+        self.assertTrue(any("不能暂停" in m for m in msgs))
+        self.assertTrue(any("PASSED" in m for m in msgs))
+        self.assertTrue(any("现场完工" in m for m in msgs))
+        self.assertFalse(self.sync.wp.notes)  # 检验单没有配件进度备注
+
+    def test_dealer_mode_completes_from_accepted(self):
+        self.ops.mode = I.DEALER_MODE
+        self.sync.wp = FakeWp([act(2, 74), act(3, 76)], done_ts=str(T0 + 6000))
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls], ["accept", "pass_items", "complete"])
+
+    def test_completion_needs_arrival(self):
+        self.sync.wp = FakeWp([act(2, 69)], done_ts=str(T0 + 9000))
+        self.sync._pull(self.link())
+        self.assertNotIn("complete", [c[0] for c in self.ops.calls])
+        self.assertIn("已到达", self.link()["error"])
+
+
+class InspectionOpsTest(unittest.TestCase):
+    def setUp(self):
+        self.sent = sent = []
+        self.items = items = [{"mcs_consultationordercheckitemid": "K1", "mcs_checkresult": None, "mcs_checkresult2": None},
+                              {"mcs_consultationordercheckitemid": "K2", "mcs_checkresult": 80, "mcs_checkresult2": 80},
+                              {"mcs_consultationordercheckitemid": "K3", "mcs_checkresult": 10, "mcs_checkresult2": None}]
+
+        class Br:
+            def fetch_json(self, base, url, method="GET", body=None, headers=None):
+                sent.append((method, url, body, dict(headers or {})))
+                return {"Result": '{"Result": true}'} if "AcceptApi" in url else {"mcs_isneedonsitetrainingnew": None, "mcs_ordertype": 2}
+
+        class D:
+            browser, base = Br(), "https://x"
+            def _api(self, p): return p
+            def get_all(self, p): return items
+            _action = __import__("backend.d365", fromlist=["D365"]).D365._action
+
+        self.ops = I.InspectionOps(D())
+
+    def test_empty_check_items_set_passed_others_untouched(self):
+        self.assertIn("2", self.ops.prepare_complete("C1"))
+        patches = [(u, b) for m, u, b, _ in self.sent if m == "PATCH"]
+        self.assertEqual(patches, [("mcs_consultationordercheckitems(K1)", {"mcs_checkresult": 10, "mcs_checkresult2": 10}),
+                                   ("mcs_consultationordercheckitems(K3)", {"mcs_checkresult2": 10})])
+
+    def test_complete_and_accept_as_engineer(self):
+        with self.ops.as_user("SYS2"):
+            self.ops.accept("C1")
+            self.ops.complete("C1")
+        (m1, u1, b1, h1), (m2, u2, b2, h2) = self.sent
+        self.assertEqual((u1, b1["FormId"], h1["MSCRMCallerID"]), ("mcs_ConsultationOrderAcceptApi", "C1", "SYS2"))
+        self.assertEqual((m2, u2), ("PATCH", "mcs_consultationorders(C1)"))
+        self.assertEqual(b2, {"mcs_status": 70, "mcs_systemuser@odata.bind": "/systemusers(SYS2)"})
+
+    def test_normalize_to_service_order_fields(self):
+        o = I.normalize({"mcs_consultationorderid": "C1", "mcs_name": "5226120889", "mcs_status": 20, "mcs_ordertype": 2,
+                         "mcs_model": "SY50", "_mcs_equipment_value" + F.FV: "SYK11005", "mcs_engineerdestination": "128 Huang Xing Da Dao",
+                         "mcs_equipmentlocation": " 1 Mantle Cl ", "mcs_dispatchtime": "2026-12-04T11:31:00Z"})
+        self.assertEqual((o["mcs_serviceorderid"], o["mcs_ordernumber"], o["mcs_orderstatus"], o["_type_en"]), ("C1", "5226120889", 20, "Arrival PDI"))
+        self.assertEqual((o["mcs_equipmentmodel"], o["mcs_equipmentno"], o["mcs_equipmentlocation"], o["mcs_dispatchdate"]),
+                         ("SY50", "SYK11005", "1 Mantle Cl", "2026-12-04T11:31:00Z"))
+        self.assertEqual(o["_job_type"], I.JOB_TYPE_PDI)
+
+
+class NamesAndFiles(unittest.TestCase):
+    def test_engineer_name_mapping(self):
+        self.assertEqual(engineer_names("Lee Ryan, Charles Winzar=Charlie Winzar；"),
+                         [("Lee Ryan", "Lee Ryan"), ("Charles Winzar", "Charlie Winzar")])
+        self.assertEqual(name_key("Winzar  Charles "), name_key("charles winzar"))
+
+    def test_inspection_file_types(self):
+        self.assertEqual(file_type("Standard accessories", kind="co"), "012")
+        self.assertEqual(file_type("Service ticket", kind="co"), "118")
+        self.assertEqual(file_type("Service ticket"), "011")
+        self.assertEqual(file_type("Serial plate", kind="co"), "001")
+
 
 class FieldOpsCallerTest(unittest.TestCase):
     def test_writes_inside_as_user_carry_caller_header(self):

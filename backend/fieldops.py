@@ -28,7 +28,7 @@ from urllib.parse import quote
 from .i18n import tr
 from . import net
 from .browser import NeedLogin
-from .d365 import D365, ENTITY_SET, FV
+from .d365 import D365, ENTITY_SET, FV, NODE_NAMES
 
 ACCEPTED, DEPARTED, ARRIVED, PAUSE_REPAIR, ONSITE_DONE = 70, 75, 90, 96, 100
 # 英国的维修 30、保养 80、40 类单，现场完工前「评估是否通过」（mcs_ispassed，环境安全 / 风险评估）必须勾上，
@@ -60,6 +60,13 @@ def iso(dt: datetime) -> str:
 
 
 class FieldOps:
+    """服务订单（mcs_serviceorder）。检验单（PDI、交机等）见 inspectionops.InspectionOps，接口相同、状态码不同。"""
+    KIND = "so"
+    ENTITY = "mcs_serviceorder"
+    # 节点状态码（数值按流程先后递增，同步按大小比较进度）；PAUSE = None 表示这种单不能暂停
+    ACCEPTED, DEPARTED, ARRIVED, PAUSE, ONSITE_DONE, CANCELLED = ACCEPTED, DEPARTED, ARRIVED, PAUSE_REPAIR, ONSITE_DONE, CANCELLED
+    HAS_PARTS = HAS_VEHICLE = True
+
     def __init__(self, d365: D365):
         self.d = d365
         self.caller = ""  # 非空时写操作代表这个系统用户（见 as_user）
@@ -166,14 +173,26 @@ class FieldOps:
             self._patch(f"{ENTITY_SET}({rid})", {"mcs_currentoperatinghours": hours})
         self.d._action("Service_FieldServiceCompleteApi", {"OrderId": rid}, headers=self._hdr() or None)
 
-    def add_progress(self, rid: str, text: str, when: datetime):
+    @staticmethod
+    def node_name(status: int) -> str:
+        return NODE_NAMES.get(status, str(status))
+
+    def travel_needed(self, o: dict) -> bool:
+        """现场完工前要先有出发、到达。"""
+        return True
+
+    def prepare_complete(self, rid: str) -> str:
+        """现场完工前要做的（检验单：检查项默认通过）。返回给日志的说明，没有就空。"""
+        return ""
+
+    def add_progress(self, rid: str, text: str, when: datetime, order_no: str = ""):
         self._post("mcs_serviceorderprocessingprogresses", {"mcs_processingprogress": text[:2000], "mcs_processingtime": iso(when),
                                                             "mcs_serviceorder@odata.bind": f"/{ENTITY_SET}({rid})"})
 
     def upload_file(self, rid: str, name: str, data: bytes, ftype: str) -> str:
         """给工单加一个附件，同 D365 工单的附件页（mcs_/CommonCore/Scripts/fileUpload.js）：
         mcs_InitUploadFile 拿到文件号和上传地址 → PUT 文件 → mcs_CommitUploadFile。返回 D365 的文件号。"""
-        res = self.d._action("mcs_InitUploadFile", {"EntityID": rid, "EntityName": "mcs_serviceorder", "FileName": name, "Type": ftype})
+        res = self.d._action("mcs_InitUploadFile", {"EntityID": rid, "EntityName": self.ENTITY, "FileName": name, "Type": ftype})
         if isinstance(res.get("Result"), str):
             res = json.loads(res["Result"])
         fid, url = res.get("ID"), res.get("FileUrl")
@@ -184,7 +203,7 @@ class FieldOps:
             "Content-Type": "application/octet-stream", "x-ms-version": "2019-12-12", "x-ms-blob-type": "BlockBlob",
             "x-ms-date": datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")})
         net.check("D365", r)
-        self.d._action("mcs_CommitUploadFile", {"ID": fid, "EntityID": rid, "EntityName": "mcs_serviceorder"})
+        self.d._action("mcs_CommitUploadFile", {"ID": fid, "EntityID": rid, "EntityName": self.ENTITY})
         return fid
 
     # ---------- 服务车：领车 / 还车 ----------
