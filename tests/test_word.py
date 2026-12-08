@@ -361,6 +361,7 @@ class ChangeSync(unittest.TestCase):
         from backend import parts
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         db = DB(Path(tmp.name) / "t.db")
+        self.addCleanup(db.conn.close)  # 先关库再删临时目录（Windows 打开的文件删不掉）
         d = mock.Mock()
         d.parts_for.return_value = d.progress_for.return_value = d.writeoffs_for.return_value = []
         d.materials_for.return_value = [{"id": "m1", "order_d365_id": "so1", "code": "BC1"}]
