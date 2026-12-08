@@ -1021,6 +1021,21 @@ class D365:
         return [normalize_progress(r) for r in
                 self._by_orders("mcs_serviceorderprocessingprogresses", PROGRESS_SELECT, "_mcs_serviceorder_value", order_ids)]
 
+    def material_changes_for(self, mats: list[dict]) -> list[dict]:
+        """这些借料单的变更单（BCG，含已完成 / 已取消的）和每张单上标了删除 / 调减的行。"""
+        by_id = {m["id"]: m for m in mats}
+        heads = self._by_orders("mcs_repairmaterialorderchanges", CHANGE_SELECT, "_mcs_borroworder_value", list(by_id))
+        lines: dict[str, list] = {}
+        for d in self._by_orders("mcs_repairmaterialorderchangedetails", CHANGE_DETAIL_SELECT, "_mcs_repairmaterialorderchange_value",
+                                 [h["mcs_repairmaterialorderchangeid"] for h in heads]):
+            if d.get("mcs_changetype"):
+                lines.setdefault(d.get("_mcs_repairmaterialorderchange_value"), []).append(
+                    {"line": d.get("mcs_name") or "", "type_code": d.get("mcs_changetype"), "type": str(_fv(d, "mcs_changetype")),
+                     "qty": d.get("mcs_quantity") or 0, "new_qty": d.get("mcs_currentquantity") or 0,
+                     "part_no": str(_fv(d, "_mcs_partid_value") or ""), "name": d.get("mcs_partname") or ""})
+        return [normalize_change(h, by_id.get(h.get("_mcs_borroworder_value")) or {},
+                                 sorted(lines.get(h["mcs_repairmaterialorderchangeid"], []), key=lambda x: x["line"])) for h in heads]
+
     def writeoffs_for(self, order_ids: list[str]) -> list[dict]:
         return [normalize_writeoff(r) for r in
                 self._by_orders("mcs_partswriteoffdocs", WRITEOFF_SELECT, "_mcs_serviceorderid_value", order_ids)]
@@ -1160,6 +1175,11 @@ MATERIAL_SELECT = [
 ]
 WRITEOFF_SELECT = ["mcs_partswriteoffdocid", "_mcs_serviceorderid_value", "mcs_code", "mcs_type", "mcs_erpordercode",
                    "mcs_synchronizationstatus", "mcs_erpmessage", "_mcs_repairmaterialorderid_value", "createdon"]
+# 借料单变更单（BCG）：变更订单状态 10 创建 / 20 提交 / 30 已完成 / 40 已取消 / 50 已作废；mcs_scraporder 是 = 作废整张借料单
+CHANGE_SELECT = ["mcs_repairmaterialorderchangeid", "mcs_name", "_mcs_borroworder_value", "mcs_changeorderstatus", "mcs_approvalstatus",
+                 "mcs_borrowchangereason", "mcs_scraporder", "mcs_synchronizationstatus", "createdon", "modifiedon", "_ownerid_value"]
+CHANGE_DETAIL_SELECT = ["_mcs_repairmaterialorderchange_value", "mcs_name", "mcs_changetype", "mcs_quantity", "mcs_currentquantity",
+                        "_mcs_partid_value", "mcs_partname"]
 PROGRESS_SELECT = ["mcs_serviceorderprocessingprogressid", "_mcs_serviceorder_value", "mcs_name", "mcs_processingprogress",
                    "mcs_processingtime", "createdon", "_ownerid_value", "statecode"]
 # mcs_repairmaterialorder.mcs_type：10 向事业部领料 · 20 向子公司借料 · 30 归还单 · 40 向子公司领料 · 50 向寄售库领料
@@ -1212,6 +1232,16 @@ def normalize_progress(r: dict) -> dict:
     return {"id": r["mcs_serviceorderprocessingprogressid"], "order_d365_id": r.get("_mcs_serviceorder_value") or "",
             "code": r.get("mcs_name") or "", "text": r.get("mcs_processingprogress") or "",
             "time": to_local(r.get("mcs_processingtime") or r.get("createdon")), "owner": str(_fv(r, "_ownerid_value") or "")}
+
+
+def normalize_change(r: dict, mat: dict, lines: list[dict]) -> dict:
+    return {"id": r["mcs_repairmaterialorderchangeid"], "order_d365_id": mat.get("order_d365_id") or "",
+            "material_id": r.get("_mcs_borroworder_value") or "", "material_code": mat.get("code") or str(_fv(r, "_mcs_borroworder_value") or ""),
+            "no": r.get("mcs_name") or "", "status_code": r.get("mcs_changeorderstatus"), "status": str(_fv(r, "mcs_changeorderstatus")),
+            "approval": str(_fv(r, "mcs_approvalstatus")), "scrap": int(bool(r.get("mcs_scraporder"))),
+            "sync_status": str(_fv(r, "mcs_synchronizationstatus")), "reason": r.get("mcs_borrowchangereason") or "",
+            "owner": str(_fv(r, "_ownerid_value")), "created": to_local(r.get("createdon")), "modified": to_local(r.get("modifiedon")),
+            "lines": json.dumps(lines, ensure_ascii=False)}
 
 
 def normalize_material(r: dict) -> dict:

@@ -328,3 +328,53 @@ class MaterialChange(unittest.TestCase):
         with mock.patch("backend.d365.time.sleep"), self.assertRaisesRegex(RuntimeError, "BCG1"):
             d.request_material_change("m1", ["0010"], "x")
         self.assertFalse(any("changeorderstatus" in json.dumps(b or {}) for _, _, b in self.writes), "没明细不提交")
+
+    def test_change_history_reads_headers_and_marked_lines(self):
+        heads = [{"mcs_repairmaterialorderchangeid": "c1", "mcs_name": "BCG1", "_mcs_borroworder_value": "m1",
+                  "mcs_changeorderstatus": 30, "mcs_changeorderstatus" + FV: "Completed", "mcs_approvalstatus" + FV: "Approved",
+                  "mcs_scraporder": False, "mcs_borrowchangereason": "换件", "createdon": "2026-12-07T08:47:37Z", "_ownerid_value" + FV: "Li"},
+                 {"mcs_repairmaterialorderchangeid": "c2", "mcs_name": "BCG2", "_mcs_borroworder_value": "m1",
+                  "mcs_changeorderstatus": 30, "mcs_scraporder": True, "createdon": "2026-11-18T17:33:10Z"}]
+        det = [{"_mcs_repairmaterialorderchange_value": "c1", "mcs_name": "0030", "mcs_changetype": 2, "mcs_changetype" + FV: "Delete",
+                "mcs_quantity": 1, "_mcs_partid_value" + FV: "P3", "mcs_partname": "Seal"},
+               {"_mcs_repairmaterialorderchange_value": "c1", "mcs_name": "0010", "mcs_changetype": 1, "mcs_quantity": 4, "mcs_currentquantity": 2},
+               {"_mcs_repairmaterialorderchange_value": "c1", "mcs_name": "0020", "mcs_changetype": None}]
+        d = self.setup(changes=heads, details=det)
+        rows = d.material_changes_for([{"id": "m1", "code": "BC1", "order_d365_id": "so1"}])
+        c1, c2 = rows
+        self.assertEqual((c1["no"], c1["order_d365_id"], c1["material_code"], c1["status_code"], c1["status"], c1["approval"], c1["scrap"]),
+                         ("BCG1", "so1", "BC1", 30, "Completed", "Approved", 0))
+        lines = json.loads(c1["lines"])
+        self.assertEqual([(x["line"], x["type_code"], x["qty"], x["new_qty"]) for x in lines], [("0010", 1, 4, 2), ("0030", 2, 1, 0)],
+                         "只要标了删除 / 调减的行，按行号排")
+        self.assertEqual((c2["scrap"], json.loads(c2["lines"])), (1, []))
+
+
+class ChangeSync(unittest.TestCase):
+    """同步配件时一起存借料单变更单；读不到变更单时保留上次的，不影响其它配件数据。"""
+
+    def test_sync_keeps_old_changes_when_read_fails(self):
+        import tempfile
+        from pathlib import Path
+        from backend.db import DB
+        from backend.sync import Syncer
+        from backend import parts
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        db = DB(Path(tmp.name) / "t.db")
+        d = mock.Mock()
+        d.parts_for.return_value = d.progress_for.return_value = d.writeoffs_for.return_value = []
+        d.materials_for.return_value = [{"id": "m1", "order_d365_id": "so1", "code": "BC1"}]
+        d.material_changes_for.return_value = [{"id": "c1", "order_d365_id": "so1", "material_id": "m1", "no": "BCG1",
+                                                "created": "2026-12-07 08:47", "lines": json.dumps([{"line": "0010"}])}]
+        sync = Syncer(db, d)
+        sync.sync_parts(["so1"])
+        got = parts.order_parts(db, "so1")["changes"]
+        self.assertEqual([(c["no"], c["lines"]) for c in got], [("BCG1", [{"line": "0010"}])])
+        d.material_changes_for.side_effect = RuntimeError("no privilege")
+        sync.sync_parts(["so1"])
+        self.assertEqual([c["no"] for c in parts.order_parts(db, "so1")["changes"]], ["BCG1"])
+        self.assertTrue(any("no privilege" in x for x in sync.state["log"]))
+        d.material_changes_for.side_effect = None
+        d.material_changes_for.return_value = []
+        sync.sync_parts(["so1"])
+        self.assertEqual(parts.order_parts(db, "so1")["changes"], [], "D365 里没有了就清掉")

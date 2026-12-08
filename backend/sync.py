@@ -150,6 +150,13 @@ class Syncer:
         mats = self.d365.materials_for(order_ids)
         progress = self.d365.progress_for(order_ids)
         wos = self.d365.writeoffs_for(order_ids)
+        try:  # 变更单读不到（如没有权限）不影响其它配件数据，保留上次的
+            changes = self.d365.material_changes_for(mats) if mats else []
+        except NeedLogin:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self._log(tr('借料单变更单读取失败：{{e}}', e=str(e).splitlines()[0][:200] if str(e) else e))
+            changes = None
         with self.db.lock:
             marks = ",".join("?" * len(order_ids))
             had_erp = {r["id"] for r in self.db.q(f"SELECT id FROM material_orders WHERE order_d365_id IN ({marks}) "
@@ -158,8 +165,10 @@ class Syncer:
             self.db.conn.execute(f"DELETE FROM material_orders WHERE order_d365_id IN ({marks})", order_ids)
             self.db.conn.execute(f"DELETE FROM order_progress WHERE order_d365_id IN ({marks})", order_ids)
             self.db.conn.execute(f"DELETE FROM writeoff_docs WHERE order_d365_id IN ({marks})", order_ids)
+            if changes is not None:
+                self.db.conn.execute(f"DELETE FROM material_changes WHERE order_d365_id IN ({marks})", order_ids)
             for table, rows in (("parts", parts), ("material_orders", mats), ("order_progress", progress),
-                                ("writeoff_docs", wos)):
+                                ("writeoff_docs", wos), ("material_changes", changes or [])):
                 for r in rows:
                     cols = list(r)
                     self.db.conn.execute(f"INSERT OR REPLACE INTO {table}({','.join(cols)}) "

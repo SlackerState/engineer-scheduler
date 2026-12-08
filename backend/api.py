@@ -293,9 +293,11 @@ class Api:
     def order_parts(self, oid):
         o = self._db.one("SELECT d365_id FROM orders WHERE id=?", (int(oid),))
         if not o or not o["d365_id"]:
-            return {"parts": [], "materials": [], "borrows": [], "progress": [], "writeoffs": [], "charge_total": 0, "currency": ""}
+            return {"parts": [], "materials": [], "borrows": [], "progress": [], "writeoffs": [], "changes": [], "charge_total": 0, "currency": ""}
         res = parts.order_parts(self._db, o["d365_id"])
         self._mat_link(res["materials"])
+        for c in res["changes"]:
+            c["d365_link"] = self._d365.record_url(c["id"], "mcs_repairmaterialorderchange")
         return res
 
     @_keeps_order

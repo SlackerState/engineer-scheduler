@@ -424,3 +424,6 @@ td.st-blank { color: var(--muted); }
 .wp-state-open { background: var(--good-soft); color: var(--good); border-color: var(--good-line); }
 .wp-state-error { background: var(--bad-soft); color: var(--bad); border-color: var(--bad-line); }
 .wp-state-done, .wp-state-cancelled, .wp-state-handed_off { background: var(--surface-2); color: var(--muted); }
+.mc-hist { padding: 4px 0 6px; border-bottom: 1px dashed var(--line); }
+.mc-hist .small { margin-left: 4px; }
+.tag.warn { color: var(--warn); border-color: var(--warn-line); }

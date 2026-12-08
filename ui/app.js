@@ -1445,6 +1445,21 @@ function writeoffDialog(oid) {
 const erpHtml = m => m.sap_number ? `<div class="small">ERP <b class="mono">${esc(m.sap_number)}</b>${m.erp_status && m.erp_status !== '同步成功' ? ` <span class="muted">${esc(tt(m.erp_status))}</span>` : ''}</div>`
   : m.erp_status && [20, 30, 50].includes(m.status_code) ? `<div class="small muted">ERP ${esc(tt(m.erp_status))}${m.erp_message ? `: <span data-raw>${esc(m.erp_message.slice(0, 80))}</span>` : ''}</div>` : '';
 
+// 已有的借料单变更单（BCG，含已完成 / 已取消）：状态、审批、原因、标了删除 / 调减的行
+const CHANGE_BADGE = {10: '<span class="badge b-待处理">', 20: '<span class="badge b-处理中">', 30: '<span class="badge bs-已用完">'};
+function changeHtml(c) {
+  const lines = c.lines.map(l => `<div class="small"><span class="tag">${l.type_code === 2 ? t('删除') : t('调减')}</span>
+    <span class="mono">${esc(l.line)} ${esc(l.part_no)}</span> ${esc(l.name)} · ${l.type_code === 2
+      ? t('原数量 {{n}}', {n: qty(l.qty)}) : t('原数量 {{n}}，当前数量 {{m}}', {n: qty(l.qty), m: qty(l.new_qty)})}</div>`).join('');
+  return `<div class="mc-hist"><div class="row">
+      ${CHANGE_BADGE[c.status_code] || '<span class="badge">'}${esc(tt(c.status || ''))}</span>
+      <a class="lnk mono" data-open="${esc(c.d365_link || '')}">${esc(c.no)} ${ic('external-link', 'sm')}</a>
+      ${c.scrap ? `<span class="tag warn">${t('作废整张借料单')}</span>` : ''}
+      <span class="muted small">${t('借料单')} <span class="mono">${esc(c.material_code)}</span>${c.approval ? ' · ' + esc(tt(c.approval)) : ''}${c.sync_status ? ' · ' + esc(tt(c.sync_status)) : ''} · ${esc(c.created)}${c.owner ? ' · ' + esc(c.owner) : ''}</span></div>
+    ${c.reason ? `<div class="small"><span class="muted">${t('变更原因')}:</span> <span data-raw>${esc(c.reason)}</span></div>` : ''}
+    ${lines || (c.scrap ? '' : `<div class="small muted">${t('没有标删除或调减的行')}</div>`)}</div>`;
+}
+
 // 借料单变更：删减还没发货的配件。同 D365 借料单上的「变更」→ 变更明细里点「删除」→ Submit Approval；
 // 提交后走 BPP 审批，批准后 D365 从借料单上删掉这些配件
 function materialChangeDialog(oid, mid) {
@@ -1636,6 +1651,7 @@ async function loadOrderParts(oid, refresh) {
   // 「申请备件」生成的借料单订单类型可能还空着，也要能填写提交
   const toSubmit = r.materials.filter(m => (m.type_code == null || [10, 20, 40].includes(m.type_code)) && [10, 40].includes(m.status_code));
   // 借料单变更（删减配件）：同 D365，借料单已批准、上面还有没发货的配件
+  const changes = r.changes || [];
   const changeMats = r.stale ? [] : r.materials.filter(m => m.status_code === 30 && r.parts.some(p => p.material_id === m.id && !p.shipped_qty));
   box.innerHTML = `
     <div class="row"><span class="muted small">${t('共 {{n}} 个配件 · 收费 {{c}} 个，合计', {n: r.parts.length, c: charged.length})} <b>${money(r.charge_total, r.currency)}</b></span>
@@ -1668,10 +1684,12 @@ async function loadOrderParts(oid, refresh) {
       ? '<button id="od-borrow-email" style="margin-left:auto" title="借料单已拿到 ERP 号，生成发给仓库的邮件">借料邮件</button>' : ''}</div>` + r.borrows.map(b => `<div class="row">${stateBadge(b.state)}
       <a class="lnk mono" data-open="${esc((r.materials.find(m => m.id === b.id) || {}).d365_link || '')}">${esc(b.code)} ${ic('external-link', 'sm')}</a>${shipHtml(b)}
       <span class="muted small">${t('剩余 {{n}} 件', {n: qty(b.remaining)})} · ${esc(tt(b.return_status || ''))}${b.returns.length ? ' · ' + t('归还单') + ' ' + b.returns.map(x => esc(x.code) + ' (' + esc(x.status) + ')').join(', ') : ''}</span>${erpHtml(b)}</div>`).join('') : ''}
-    ${changeMats.length ? `<div class="sec small">${t('借料单变更')}</div>` + changeMats.map(m => `<div class="row">
+    ${changeMats.length || changes.length ? `<div class="sec small">${t('借料单变更')}</div>` : ''}${changeMats.map(m => `<div class="row">
       <span class="badge b-处理中">${esc(tt(m.status))}</span><a class="lnk mono" data-open="${esc(m.d365_link || '')}">${esc(m.code)} ${ic('external-link', 'sm')}</a>
       <span class="muted small">${t('{{n}} 个配件还没发货，可以申请删减（走 D365 借料单变更 + BPP 审批）', {n: r.parts.filter(p => p.material_id === m.id && !p.shipped_qty).length})}</span>
-      <button data-change-mat="${esc(m.id)}" style="margin-left:auto">${t('申请变更')}</button></div>`).join('') : ''}
+      ${(pend => pend ? `<span class="small warn" style="margin-left:auto">${esc(t('变更单 {{no}} 在审批中', {no: pend.no}))}</span>`
+        : `<button data-change-mat="${esc(m.id)}" style="margin-left:auto">${t('申请变更')}</button>`)(changes.find(c => c.material_id === m.id && c.status_code === 20))}</div>`).join('')}
+    ${changes.map(changeHtml).join('')}
     ${(r.writeoffs || []).length ? '<div class="sec small">核销单</div>' + r.writeoffs.map(w => `<div class="row">
       <span class="badge bs-已用完">${esc(w.type || '核销')}</span><span class="mono">${esc(w.code)}</span>
       <span class="muted small">${esc((w.created || '').slice(0, 10))}${w.material_code ? ' · ' + t('借料单') + ' ' + esc(w.material_code) : ''}</span>

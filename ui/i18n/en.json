@@ -1110,5 +1110,12 @@
   "借料单 {{code}} 已有变更单 {{no}} 在审批中，等审批完再申请": "Borrow order {{code}} already has change order {{no}} pending approval; wait until it's done",
   "SCM 不允许变更：{{msg}}": "SCM doesn't allow the change: {{msg}}",
   "借料单变更": "Borrow Order Changes",
-  "{{n}} 个配件还没发货，可以申请删减（走 D365 借料单变更 + BPP 审批）": "{{n}} parts not shipped yet and can be removed (via a D365 borrow order change + BPP approval)"
+  "{{n}} 个配件还没发货，可以申请删减（走 D365 借料单变更 + BPP 审批）": "{{n}} parts not shipped yet and can be removed (via a D365 borrow order change + BPP approval)",
+  "借料单变更单读取失败：{{e}}": "Failed to read borrow order change orders: {{e}}",
+  "原数量 {{n}}": "original qty {{n}}",
+  "原数量 {{n}}，当前数量 {{m}}": "original qty {{n}}, current qty {{m}}",
+  "作废整张借料单": "Scraps the whole borrow order",
+  "没有标删除或调减的行": "No lines marked for removal or reduction",
+  "调减": "Reduce",
+  "变更单 {{no}} 在审批中": "Change order {{no}} pending approval"
 }

@@ -207,6 +207,25 @@ CREATE TABLE IF NOT EXISTS writeoff_docs (
     created TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ix_writeoff_order ON writeoff_docs(order_d365_id);
+-- D365 借料单变更单（mcs_repairmaterialorderchange，BCG），只读同步；lines 是标了删除 / 调减的行（JSON）
+CREATE TABLE IF NOT EXISTS material_changes (
+    id TEXT PRIMARY KEY,
+    order_d365_id TEXT NOT NULL,
+    material_id TEXT DEFAULT '',
+    material_code TEXT DEFAULT '',
+    no TEXT DEFAULT '',
+    status_code INTEGER,
+    status TEXT DEFAULT '',
+    approval TEXT DEFAULT '',
+    scrap INTEGER DEFAULT 0,
+    sync_status TEXT DEFAULT '',
+    reason TEXT DEFAULT '',
+    owner TEXT DEFAULT '',
+    created TEXT DEFAULT '',
+    modified TEXT DEFAULT '',
+    lines TEXT DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS ix_change_order ON material_changes(order_d365_id);
 -- D365 服务订单处理进度（mcs_serviceorderprocessingprogress，工程师在 D365 / App 里填的进展），只读同步
 CREATE TABLE IF NOT EXISTS order_progress (
     id TEXT PRIMARY KEY,
