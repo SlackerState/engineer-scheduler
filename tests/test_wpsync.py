@@ -449,6 +449,36 @@ class InspectionOpsTest(unittest.TestCase):
         self.assertEqual(o["_job_type"], I.JOB_TYPE_PDI)
 
 
+class PilotStart(unittest.TestCase):
+    """只同步工程师加进试点以后派的单。"""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = DB(Path(self.tmp.name) / "t.db")
+        self.sync = WpSync(self.db, d365=None, wp=None)
+        self.sync.ops = FakeOps()
+
+    def tearDown(self):
+        self.db.conn.close()
+        self.tmp.cleanup()
+
+    def test_existing_pilots_keep_enable_time_new_ones_start_now(self):
+        self.db.save_settings({"wp_since": "2026-12-07T18:53:20Z"})
+        first = self.sync._pilot_starts(self.db.settings(), [("Lee Ryan", "Lee Ryan")])
+        self.assertEqual(first[name_key("Lee Ryan")], datetime(2026, 12, 7, 18, 53, 20, tzinfo=timezone.utc))
+        later = self.sync._pilot_starts(self.db.settings(), [("Lee Ryan", "Lee Ryan"), ("Charles Winzar", "Charlie Winzar")])
+        self.assertEqual(later[name_key("Lee Ryan")], first[name_key("Lee Ryan")])
+        self.assertGreater(later[name_key("Winzar Charles")], datetime(2026, 12, 8, tzinfo=timezone.utc))
+        # 删掉再加回来：从再加的时候算
+        self.sync._pilot_starts(self.db.settings(), [("Lee Ryan", "Lee Ryan")])
+        self.assertNotIn(name_key("Charles Winzar"), self.db.settings()["wp_pilot_since"])
+
+    def test_orders_dispatched_before_joining_are_skipped(self):
+        eng = {"id": "P2", "name": "Winzar Charles", "since": datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc), "wp_user": {"id": "USR-c"}}
+        o = {"mcs_serviceorderid": "C9", "mcs_ordernumber": "5326121047", "mcs_orderstatus": 20, "_mcs_engineer_value": "P2",
+             "mcs_dispatchdate": "2026-12-08T08:39:26Z"}
+        self.assertEqual(self.sync._push(o, [eng]), 0)  # 没碰 WorkPal（wp 是 None，碰了会出错）
+
+
 class NamesAndFiles(unittest.TestCase):
     def test_engineer_name_mapping(self):
         self.assertEqual(engineer_names("Lee Ryan, Charles Winzar=Charlie Winzar；"),

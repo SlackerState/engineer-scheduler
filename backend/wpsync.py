@@ -352,7 +352,7 @@ class WpSync:
         if not pairs:
             return tr('还没选试点工程师')
         names = [d for d, _ in pairs]
-        since = parse_iso(s.get("wp_since")) or datetime.now(timezone.utc)
+        starts = self._pilot_starts(s, pairs)
         pilots = self._cached("pilots:" + "|".join(names), lambda: self.ops.personnel(names))
         missing = {name_key(n) for n in names} - {name_key(p["name"]) for p in pilots}
         missing = sorted(n for n in names if name_key(n) in missing)
@@ -360,11 +360,13 @@ class WpSync:
         wp_users = self._cached("wp_users", self.wp.users)
         by_name = {norm_name(u["name"]): u for u in wp_users}
         for p in pilots:
+            p["since"] = starts.get(name_key(p["name"])) or datetime.now(timezone.utc)
             want = wp_name.get(name_key(p["name"])) or p["name"]  # WorkPal 里名字不一样的（D365 Charles Winzar = WorkPal Charlie Winzar）
             p["wp_user"] = by_name.get(norm_name(want)) or by_name.get(norm_name(" ".join(reversed(want.split()))))
         self._pilots = pilots
         created = 0
         ids = [p["id"] for p in pilots]
+        since = min((p["since"] for p in pilots), default=datetime.now(timezone.utc))
         for o in [*self.ops.orders_for(ids, since), *self.co_ops.orders_for(ids, since)]:
             try:
                 created += self._push(o, pilots)
@@ -395,6 +397,18 @@ class WpSync:
             msg += tr('；D365 里没找到工程师：{{names}}', names=", ".join(missing))
         return msg
 
+    def _pilot_starts(self, s: dict, pairs: list[tuple[str, str]]) -> dict[str, datetime]:
+        """每位试点工程师从什么时候开始同步：加进名单时记下当时（只同步以后新派的单，之前派的他自己在 App 做完）。
+        第一次用这个功能时，名单上已有的人按启用同步的时间（wp_since）。从名单删掉的人不再记，再加回来重新算。"""
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        old = s.get("wp_pilot_since") or {}
+        first = s.get("wp_since") or now
+        known = {name_key(d): old.get(name_key(d)) or (now if old else first) for d, _ in pairs}
+        if known != old:
+            self.db.set_raw_setting("wp_pilot_since", known)
+        g = parse_iso(s.get("wp_since"))
+        return {k: max(x for x in (parse_iso(v), g) if x) for k, v in known.items() if parse_iso(v) or g}
+
     # ---------- D365 → WorkPal ----------
     def _push(self, o: dict, pilots: list[dict]) -> int:
         rid, no = o["mcs_serviceorderid"], o.get("mcs_ordernumber") or ""
@@ -405,6 +419,9 @@ class WpSync:
             return 0
         if status == ops.CANCELLED or status >= ops.ONSITE_DONE or not eng:
             return 0
+        dispatched = parse_iso(o.get("mcs_dispatchdate"))
+        if eng.get("since") and dispatched and dispatched < eng["since"]:
+            return 0  # 他加进试点之前派的单，不同步
         if not eng.get("wp_user"):
             if eng["id"] not in self._warned:
                 self._warned.add(eng["id"])
