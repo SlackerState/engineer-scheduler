@@ -721,6 +721,9 @@ class WpSync:
             return 0
         doc = self.wp.document(doc_id)
         caption = (doc.get("title") or "").strip()
+        hours = note_hours(caption)  # 照片说明写「Hours 4.9」也算当前工作小时（工程师常拍表盘时顺手写上）
+        if hours is not None:
+            self._set_link(link["d365_id"], hours=hours)
         ext = ((doc.get("content_type") or {}).get("extension") if isinstance(doc.get("content_type"), dict) else "") \
             or Path(doc.get("file_name") or "").suffix or ".jpg"
         photo = (doc.get("classification") or "Photo").lower() == "photo"

@@ -393,6 +393,12 @@ class InspectionPull(unittest.TestCase):
         self.assertTrue(any("现场完工" in m for m in msgs))
         self.assertFalse(self.sync.wp.notes)  # 检验单没有配件进度备注
 
+    def test_hours_from_photo_caption(self):
+        self.sync.wp = FakeWp([act(2, 69), act(3, 72), act(4, 8, related_id="DOC-12345678abc")], done_ts=str(T0 + 6000))
+        self.sync.wp.document = lambda doc_id: {"title": "Hours 4.9", "classification": "Photo", "content_type": {"extension": ".jpg"}}
+        self.sync._pull(self.link())
+        self.assertEqual(self.ops.calls[-1], ("complete", 4.9))
+
     def test_dealer_mode_completes_from_accepted(self):
         self.ops.mode = I.DEALER_MODE
         self.sync.wp = FakeWp([act(2, 74), act(3, 76)], done_ts=str(T0 + 6000))
