@@ -527,7 +527,9 @@ class WpSync:
         return 0
 
     def _step(self, link: dict, status: int, when: datetime, fn, *a, resume: bool = False):
-        fn(link["d365_id"], *a)
+        # 代表工程师写：用办公室账号写「接收」，中间件会把工程师改成办公室的人
+        with self.ops.as_user(link["user_id"]):
+            fn(link["d365_id"], *a)
         try:
             self.ops.backdate(link["d365_id"], status, when, link["user_id"], set_field=not resume)
         except Exception as e:  # noqa: BLE001 - 状态已经写进去了，只是时间 / 操作人没改成

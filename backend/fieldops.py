@@ -13,12 +13,15 @@
   还车      工单表单「还车」按钮：ServiceVehicleComplete.html 调 mcs_servicevehiclecompleteapi（用车前 / 后里程），
             再 handleVehicleReturn：Return Vehicle 退还记录、车辆改空闲
 这些动作由 D365 按服务器时间记节点时间、状态变更记录（mcs_serviceorderstatuschangerecord）的操作人记成当前登录的人。
+接收时三一中间件还会把工单的工程师和负责人改成「接收的人」（异步，十几秒后），所以状态动作要代表工程师写
+（as_user：请求头 MSCRMCallerID = 工程师的系统用户，需要登录账号有「代表其他用户操作」权限；工单负责人是工程师，他有写权限）。
 WorkPal 同步是事后补写，所以写完再把工单上的节点时间改成工程师在 WorkPal 里实际操作的时间，
 把刚生成的状态变更记录的操作人（mcs_operator，systemuser）改成工程师、变更时间（mcs_changetime）改成实际时间。
 """
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -59,16 +62,31 @@ def iso(dt: datetime) -> str:
 class FieldOps:
     def __init__(self, d365: D365):
         self.d = d365
+        self.caller = ""  # 非空时写操作代表这个系统用户（见 as_user）
+
+    @contextmanager
+    def as_user(self, user_id: str):
+        """这段里的写操作代表工程师（D365 记修改人 = 工程师，中间件按他处理接收等动作）。"""
+        old, self.caller = self.caller, user_id or ""
+        try:
+            yield
+        finally:
+            self.caller = old
+
+    def _hdr(self, **h) -> dict:
+        if self.caller:
+            h["MSCRMCallerID"] = self.caller
+        return h
 
     def _get(self, path: str) -> dict:
         return self.d.browser.fetch_json(self.d.base, self.d._api(path))
 
     def _patch(self, path: str, body: dict):
-        self.d.browser.fetch_json(self.d.base, self.d._api(path), method="PATCH", body=body, headers={"If-Match": "*"})
+        self.d.browser.fetch_json(self.d.base, self.d._api(path), method="PATCH", body=body, headers=self._hdr(**{"If-Match": "*"}))
 
     def _post(self, path: str, body: dict) -> dict:
         return self.d.browser.fetch_json(self.d.base, self.d._api(path), method="POST", body=body,
-                                         headers={"Prefer": "return=representation"})
+                                         headers=self._hdr(Prefer="return=representation"))
 
     # ---------- 查 ----------
     def personnel(self, names: list[str]) -> list[dict]:
@@ -146,7 +164,7 @@ class FieldOps:
                 raise RuntimeError(tr('现场完工要先填当前工作小时（D365 规定工作小时 / 行驶里程 / 方量至少填一项），'
                                       'WorkPal 里没找到，请工程师在 WorkPal 加一条备注写上 Hours: 小时数'))
             self._patch(f"{ENTITY_SET}({rid})", {"mcs_currentoperatinghours": hours})
-        self.d._action("Service_FieldServiceCompleteApi", {"OrderId": rid})
+        self.d._action("Service_FieldServiceCompleteApi", {"OrderId": rid}, headers=self._hdr() or None)
 
     def add_progress(self, rid: str, text: str, when: datetime):
         self._post("mcs_serviceorderprocessingprogresses", {"mcs_processingprogress": text[:2000], "mcs_processingtime": iso(when),

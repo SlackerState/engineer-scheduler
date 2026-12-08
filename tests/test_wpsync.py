@@ -1,4 +1,5 @@
 """WorkPal 同步：时间换算、参数编码、按 WorkPal 操作记录推进 D365。运行：python -m unittest discover tests"""
+import contextlib
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -44,8 +45,20 @@ class FakeOps:
                 "mcs_setofftime": "2026-05-28T08:30:00Z" if self.status >= F.DEPARTED else None,
                 "mcs_onsitecompletiondate": "2026-05-28T12:00:00Z" if self.status >= F.ONSITE_DONE else None}
 
+    caller = ""
+    callers: list = []
+
+    @contextlib.contextmanager
+    def as_user(self, user_id):
+        old, self.caller = self.caller, user_id
+        try:
+            yield
+        finally:
+            self.caller = old
+
     def _go(self, name, status, *a):
         self.calls.append((name, *a))
+        self.callers = [*self.callers, self.caller]
         self.status = status
 
     def accept(self, rid): self._go("accept", F.ACCEPTED)
@@ -151,6 +164,8 @@ class Pull(unittest.TestCase):
         self.sync.wp = FakeWp([act(1, 23, OFFICE_WP)])
         self.sync._pull(self.link())
         self.assertEqual([c[0] for c in self.ops.calls], ["accept"])
+        self.assertEqual(self.ops.callers, ["SYS1"])  # 代表工程师写，不然中间件把工程师改成办公室的人
+        self.assertEqual(self.ops.caller, "")
         self.assertEqual(self.ops.dates[0], (F.ACCEPTED, datetime(2026, 5, 28, 8, 0, tzinfo=timezone.utc), "SYS1", True))
         # 工程师之后在 WorkPal 点 Received：D365 已经接收，不再写
         self.sync.wp = FakeWp([act(1, 23, OFFICE_WP), act(2, 69), act(3, 74)])
@@ -293,6 +308,27 @@ class Pull(unittest.TestCase):
         self.assertNotIn("complete", [c[0] for c in self.ops.calls])
         self.assertEqual(self.link()["retries"], 1)
 
+class FieldOpsCallerTest(unittest.TestCase):
+    def test_writes_inside_as_user_carry_caller_header(self):
+        sent = []
+
+        class Br:
+            def fetch_json(self, base, url, method="GET", body=None, headers=None):
+                sent.append((method, dict(headers or {})))
+                return {}
+
+        class D:
+            browser, base = Br(), "https://x"
+            def _api(self, p): return p
+
+        ops = F.FieldOps(D())
+        ops.accept("R1")
+        with ops.as_user("SYS1"):
+            ops.accept("R1")
+        ops.accept("R1")
+        self.assertEqual([h.get("MSCRMCallerID") for _, h in sent], [None, "SYS1", None])
+
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -1115,8 +1115,8 @@ class D365:
               "mcs_appointmenttimechangenumber"
         return self.browser.fetch_json(self.base, self._api(f"{ENTITY_SET}({rid})?$select={sel}"))
 
-    def _action(self, name: str, params: dict) -> dict:
-        data = self.browser.fetch_json(self.base, self._api(name), method="POST", body=params)
+    def _action(self, name: str, params: dict, headers: dict | None = None) -> dict:
+        data = self.browser.fetch_json(self.base, self._api(name), method="POST", body=params, headers=headers)
         res = data.get("Result")
         if isinstance(res, str) and res.strip().startswith("{"):
             res = json.loads(res)
