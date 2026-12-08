@@ -305,10 +305,13 @@ class WorkPal:
                   "site_x": "", "site_y": "", "inactive": 0, "site_what_3_words": "", "site_geofence": ""}
         r = self.post(f"/contract-groups/{group_id}/clients/{client_id}/sites", fields)
         sid = r.get("object_id") if isinstance(r, dict) else ""
-        if not sid:  # 返回格式不确定时，重新列一遍按地址找
-            for s in self.sites(group_id, client_id):
-                if (s.get("site_address") or "").strip() == address.strip():
-                    sid = s.get("object_id")
+        if not sid:  # 返回格式不确定时，重新列一遍按地址找（WorkPal 会在地址后面接「, 邮编」，按去标点后的比）
+            want = norm_name(address)
+            sites = self.sites(group_id, client_id)
+            same = [s for s in sites if norm_name(s.get("site_address")) == want] or \
+                   [s for s in sites if norm_name(s.get("site_address")).startswith(want + " ")]
+            if same:
+                sid = same[-1].get("object_id")
         return sid or ""
 
     def create_job(self, *, group_id: str, client_id: str, site_id: str, title: str, description: str,
