@@ -172,37 +172,55 @@ class Pull(unittest.TestCase):
         self.sync._pull(self.link())
         self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off"])
 
-    def test_shipped_parts_listed_once_and_consumption_written_on_complete(self):
+    def test_parts_listed_when_added_and_consumption_written_for_shipped_on_complete(self):
         self.ops.d365_parts = [
             {"id": "SP1", "part_no": "60118196", "name": "Proximity Switch", "quantity": 2, "confirm_qty": 2, "shipped_qty": 2, "material_id": ""},
-            {"id": "SP2", "part_no": "60118614", "name": "Wire Harness", "quantity": 1, "confirm_qty": 1, "shipped_qty": None, "material_id": ""},
+            {"id": "SP2", "part_no": "60118614", "name": "Wire Harness", "quantity": 1, "confirm_qty": None, "shipped_qty": None, "material_id": ""},
             {"id": "SP3", "part_no": "B222100000494", "name": "Oil Filter", "quantity": 1, "confirm_qty": 1, "shipped_qty": 1, "material_id": ""}]
         wp = self.sync.wp = FakeWp([act(2, 74), act(3, 76)])
         wp.part_rows.append({"object_id": "PRT-X", "part_code": "VAN1", "part_description": "Grease", "part_quantity": "1"})
         self.sync._pull(self.link())
         self.assertEqual([(p["part_code"], p["part_quantity_required"], p["part_quantity"]) for p in wp.part_rows[1:]],
-                         [("60118196", "2.0", "0"), ("B222100000494", "1.0", "0")])  # 只列已发货的，用量默认 0
-        self.assertIn("VAN1 Grease", " ".join(r["msg"] for r in self.sync.logs()))  # 不是 D365 发的：提醒办公室
+                         [("60118196", "2.0", "0"), ("60118614", "1.0", "0"), ("B222100000494", "1.0", "0")])  # 一加就列，不等发货
+        self.assertIn("VAN1 Grease", " ".join(r["msg"] for r in self.sync.logs()))  # 不是 D365 的配件：提醒办公室
         self.sync._pull(self.link())
-        self.assertEqual(len(wp.part_rows), 3)  # 不重复列
-        wp.part_rows[1]["part_quantity"] = "5"  # 填多了：按发货数量记；第二个没填：记 0 并提醒
-        wp.done_ts = str(T0 + 6000)
+        self.assertEqual(len(wp.part_rows), 4)  # 不重复列
+        wp.part_rows[1]["part_quantity"] = "5"  # 填多了：按发货数量记
+        wp.part_rows[2]["part_quantity"] = "1"  # 还没发货：不写，提醒办公室
+        wp.done_ts = str(T0 + 6000)             # 第三个没填：记 0 并提醒
         self.sync._pull(self.link())
         self.assertEqual([c for c in self.ops.calls if c[0] == "consume"], [("consume", "SP1", 2.0), ("consume", "SP3", 0.0)])
+        msgs = " ".join(r["msg"] for r in self.sync.logs())
+        self.assertIn("60118614", msgs)
         self.assertIn("B222100000494", self.sync.logs()[0]["msg"])
 
-    def test_borrow_progress_note_only_when_changed(self):
+    def test_parts_note_written_once_list_settles(self):
+        from unittest import mock
+        import backend.wpsync as W
+        clock = [1000.0]
         self.ops.d365_parts = [{"id": "SP1", "part_no": "60118196", "name": "Proximity Switch", "quantity": 1, "material_id": ""}]
         self.sync.wp = FakeWp([])
-        self.sync._pull(self.link())
-        self.sync._pull(self.link())
-        self.assertEqual(len(self.sync.wp.notes), 1)
-        self.assertIn("60118196 Proximity Switch x1: logged, waiting for parts request", self.sync.wp.notes[0])
-        self.ops.d365_parts = [{**self.ops.d365_parts[0], "material_id": "M1", "shipped_qty": None}]  # 没发货：不列到 WorkPal
-        self.ops.borrows = {"M1": {"code": "JL001", "status_code": 30, "sap_number": "4900012"}}
-        self.sync._pull(self.link())
-        self.assertEqual(len(self.sync.wp.notes), 2)
-        self.assertIn("approved, sent to warehouse (request JL001, ERP 4900012)", self.sync.wp.notes[1])
+        with mock.patch.object(W.time, "monotonic", lambda: clock[0]):
+            self.sync._pull(self.link())
+            clock[0] += 120  # 办公室接着加第二个配件：重新计时
+            self.ops.d365_parts = [*self.ops.d365_parts, {"id": "SP2", "part_no": "60118614", "name": "Wire Harness", "quantity": 1, "material_id": ""}]
+            self.sync._pull(self.link())
+            clock[0] += 200
+            self.sync._pull(self.link())
+            self.assertEqual(self.sync.wp.notes, [])  # 还没稳定 5 分钟
+            clock[0] += 120
+            self.sync._pull(self.link())
+            self.sync._pull(self.link())
+            self.assertEqual(len(self.sync.wp.notes), 1)  # 只写一条汇总
+            self.assertIn("60118196 Proximity Switch x1: logged, waiting for parts request", self.sync.wp.notes[0])
+            self.assertIn("60118614 Wire Harness", self.sync.wp.notes[0])
+            self.ops.d365_parts = [{**p, "material_id": "M1", "shipped_qty": None} for p in self.ops.d365_parts]
+            self.ops.borrows = {"M1": {"code": "JL001", "status_code": 30, "sap_number": "4900012"}}
+            self.sync._pull(self.link())
+            clock[0] += W.NOTE_SETTLE
+            self.sync._pull(self.link())
+            self.assertEqual(len(self.sync.wp.notes), 2)
+            self.assertIn("approved, sent to warehouse (request JL001, ERP 4900012)", self.sync.wp.notes[1])
 
     def test_note_type_edits_and_hours_from_text(self):
         from backend.wpsync import note_hours

@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS wp_clients (
 """
 
 MAX_RETRIES = 5
+NOTE_SETTLE = 300  # 配件进度备注：内容不再变 5 分钟才写
 LOG_KEEP = 3000
 CACHE_SECONDS = 30 * 60
 # D365 订单类型 → WorkPal 的工单类型 id、优先级 id（WorkPal 设置里的 job_types / PRIORITY_CODES）
@@ -214,6 +215,7 @@ class WpSync:
         self._cache: dict = {}
         self._pilots: list[dict] = []
         self._warned: set = set()
+        self._note_pending: dict = {}  # 配件进度备注：{d365_id: (内容, 第一次看到的时间)}，稳定了才写
         self.echo = None  # 服务器上的同步服务把日志也打到标准输出（systemd 日志）
         threading.Thread(target=self._loop, name="wp-sync", daemon=True).start()
 
@@ -508,7 +510,7 @@ class WpSync:
                 except Exception as e:  # noqa: BLE001
                     return steps + self._fail(link, tr('现场完工写入 D365 失败：{{e}}', e=e))
                 # 完工了：工程师在 WorkPal 填的实际用量 → D365 消耗数量
-                self._write_consumption(link, detail)
+                self._write_consumption(link, detail, d_parts)
         if d_parts is not None:
             self._parts_note(link, d_parts, borrows)
         o2 = self.ops.order(rid) if steps else o
@@ -706,8 +708,8 @@ class WpSync:
             self.log(level, link["order_no"], msg)
 
     def _sync_parts(self, link: dict, detail: dict):
-        """D365 这单已发货的服务配件 → WorkPal 工单 Parts（Part Code、名称，Required = 确认数量，Quantity = 0 等工程师填）。
-        每个只列一次。WorkPal 上不是从 D365 列过去的配件行（工程师或办公室自己加的）不写 D365，提醒办公室处理。
+        """D365 这单的服务配件（办公室一加就列，不等发货）→ WorkPal 工单 Parts（Part Code、名称，Required = 确认数量 / 数量，
+        Quantity = 0 等工程师填）。每个只列一次。WorkPal 上不是从 D365 列过去的配件行（工程师或办公室自己加的）不写 D365，提醒办公室处理。
         返回 D365 的（配件, 借料单），给进度备注用；查不到时返回 (None, None)。"""
         rid, job_id = link["d365_id"], link["wp_job_id"]
         try:
@@ -720,10 +722,9 @@ class WpSync:
         lines = {r["sp_id"]: r for r in self.db.q("SELECT * FROM wp_part_lines WHERE d365_id=?", (rid,))}
         wp_rows = self.wp.parts(job_id, detail)
         for p in d_parts:
-            shipped = float(p.get("shipped_qty") or 0)
-            if p["id"] in lines or shipped <= 0 or p.get("writeoff_doc") or p.get("return_order"):
+            if p["id"] in lines or p.get("writeoff_doc") or p.get("return_order"):
                 continue
-            qty = float(p.get("confirm_qty") or 0) or shipped
+            qty = float(p.get("confirm_qty") or 0) or float(p.get("quantity") or 0) or float(p.get("shipped_qty") or 0) or 1
             try:
                 prt = self.wp.add_part(job_id, p["part_no"], p["name"], qty)
                 if not prt:  # 返回里没有编号：重新读一遍，按物料号找还没对应上的那一行
@@ -746,23 +747,34 @@ class WpSync:
             if w["object_id"] not in ours:
                 label = " ".join(x for x in ((w.get("part_code") or "").strip(), (w.get("part_description") or "").strip()) if x)
                 self._warn_once("warn", link, "part-extra:" + w["object_id"],
-                                tr('WorkPal 工单上有配件「{{label}}」不是 D365 发货的配件，没写进 D365，请办公室处理', label=label or w["object_id"]))
+                                tr('WorkPal 工单上有配件「{{label}}」不是 D365 里的配件，没写进 D365，请办公室处理', label=label or w["object_id"]))
         return d_parts, borrows
 
-    def _write_consumption(self, link: dict, detail: dict):
-        """工程师在 WorkPal 配件行填的 Quantity → D365 服务配件的消耗数量（不超过列过去的数量）。完工时写一次。"""
+    def _write_consumption(self, link: dict, detail: dict, d_parts: list[dict] | None = None):
+        """工程师在 WorkPal 配件行填的 Quantity → D365 服务配件的消耗数量（不超过发货数量）。完工时写一次。
+        配件是一加就列到 WorkPal 的，完工时还没发货（或已从 D365 删掉）的不写，提醒办公室。"""
         rid = link["d365_id"]
         used_by_prt = {w["object_id"]: w for w in self.wp.parts(link["wp_job_id"], detail)}
+        if d_parts is None:
+            d_parts = self.ops.parts_and_borrows(rid)[0]
+        by_id = {p["id"]: p for p in d_parts}
         for r in self.db.q("SELECT * FROM wp_part_lines WHERE d365_id=? AND used IS NULL", (rid,)):
             w = used_by_prt.get(r["prt_id"]) or {}
             try:
                 used = float(w.get("part_quantity") or 0)
             except ValueError:
                 used = 0.0
-            if used > (r["qty"] or 0):
+            p = by_id.get(r["sp_id"])
+            shipped = float((p or {}).get("shipped_qty") or 0)
+            if not p or shipped <= 0:
+                why = tr('D365 里已没有这个配件') if not p else tr('还没发货')
+                self.log("warn", link["order_no"], tr('配件 {{code}} {{why}}，工程师填的用量 {{used}} 没写进 D365，请办公室核对',
+                                                      code=r["code"], why=why, used=format(used, "g")))
+                continue
+            if used > shipped:
                 self.log("warn", link["order_no"], tr('配件 {{code}} 填的用量 {{used}} 超过发货数量 {{qty}}，按 {{qty}} 记',
-                                                      code=r["code"], used=format(used, "g"), qty=format(r["qty"] or 0, "g")))
-                used = r["qty"] or 0
+                                                      code=r["code"], used=format(used, "g"), qty=format(shipped, "g")))
+                used = shipped
             try:
                 self.ops.set_consumption(r["sp_id"], used)
             except NeedLogin:
@@ -777,14 +789,24 @@ class WpSync:
                 self.log("ok", link["order_no"], tr('配件 {{code}} 消耗 {{used}} 已写入 D365', code=r["code"], used=format(used, "g")))
 
     def _parts_note(self, link: dict, parts: list[dict], borrows: dict):
-        """D365 这单的配件和借料进度 → WorkPal 工单备注（英文，工程师在手机上看）。和上次写的一样就不再写。"""
+        """D365 这单的配件和借料进度 → WorkPal 工单备注（英文，工程师在手机上看）。和上次写的一样就不再写；
+        变了要等 NOTE_SETTLE 不再变才写（办公室一个个加配件时只写一条汇总）。"""
         rid = link["d365_id"]
         try:
             text = parts_note_text(link["order_no"], parts, borrows)
             last = self.db.one("SELECT text FROM wp_part_notes WHERE d365_id=?", (rid,))
             if not text or (last and last["text"] == text):
+                self._note_pending.pop(rid, None)
+                return
+            now = time.monotonic()
+            seen = self._note_pending.get(rid)
+            if not seen or seen[0] != text:
+                self._note_pending[rid] = (text, now)
+                return
+            if now - seen[1] < NOTE_SETTLE:
                 return
             self.wp.add_note(link["wp_job_id"], text)
+            self._note_pending.pop(rid, None)
         except NeedLogin:
             raise
         except Exception as e:  # noqa: BLE001 - 只是通知，下一轮再试
