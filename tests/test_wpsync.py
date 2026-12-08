@@ -9,7 +9,7 @@ from backend import fieldops as F
 from backend import inspectionops as I
 from backend.db import DB
 from backend.workpal import _enc_params, norm_name, postcode, uk_local, utc
-from backend.wpsync import WpSync, engineer_names, file_type, name_key
+from backend.wpsync import WpSync, coord, engineer_names, file_type, name_key
 
 ENG_WP, OFFICE_WP = "USR-eng", "USR-office"
 T0 = 1_780_000_000  # 2026-05-28（英国夏令时）
@@ -66,7 +66,7 @@ class FakeOps(F.FieldOps):
     def pass_risk_assessment(self, rid):
         self.calls.append(("risk_pass",))
         self.passed = True
-    def set_off(self, rid, lat=None, lng=None): self._go("set_off", self.DEPARTED)
+    def set_off(self, rid, lat=None, lng=None): self._go("set_off", self.DEPARTED, lat, lng)
     def arrive(self, rid, km=None, lat=None, lng=None): self._go("arrive", self.ARRIVED)
     def pause(self, rid, reason, when): self._go("pause", self.PAUSE, reason)
     def resume(self, rid, when): self._go("resume", self.ARRIVED)
@@ -376,13 +376,14 @@ class InspectionPull(unittest.TestCase):
         return self.db.one("SELECT * FROM wp_links WHERE d365_id='C1'")
 
     def test_pdi_visit(self):
-        log = [act(2, 69), act(3, 74), act(4, 255), act(5, 76),
+        log = [act(2, 69), act(3, 74, latitude="51.346720", longitude="0.764192"), act(4, 255), act(5, 76),
                act(6, 27, related_id="NOT-1", action="Charlie Winzar added a General note.")]
         self.sync.wp = FakeWp(log, done_ts=str(T0 + 6000))
         self.sync._pull(self.link())
         self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off", "arrive", "progress", "pass_items", "complete"])
         self.assertEqual(self.ops.calls[-1], ("complete", 1234.5))  # Hours 备注 → 当前运行小时
         self.assertEqual(set(self.ops.callers), {"SYS2"})  # 都代表工程师写
+        self.assertEqual(self.ops.calls[1], ("set_off", 51.34672, 0.764192))  # WorkPal 给的是文字，D365 要数字
         self.assertEqual([d[0] for d in self.ops.dates], [I.ACCEPTED, I.DEPARTED, I.ARRIVED, I.ONSITE_DONE])
         link = self.link()
         self.assertEqual((link["state"], link["d365_status"]), ("done", I.ONSITE_DONE))
@@ -493,6 +494,9 @@ class NamesAndFiles(unittest.TestCase):
         self.assertEqual(engineer_names("Lee Ryan, Charles Winzar=Charlie Winzar；"),
                          [("Lee Ryan", "Lee Ryan"), ("Charles Winzar", "Charlie Winzar")])
         self.assertEqual(name_key("Winzar  Charles "), name_key("charles winzar"))
+
+    def test_coordinates_sent_as_numbers(self):
+        self.assertEqual((coord("51.346720"), coord("0.764192"), coord(""), coord(None), coord("x")), (51.34672, 0.764192, None, None, None))
 
     def test_inspection_file_types(self):
         self.assertEqual(file_type("Standard accessories", kind="co"), "012")

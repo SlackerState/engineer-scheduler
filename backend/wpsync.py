@@ -242,6 +242,14 @@ def safe_name(name: str) -> str:
     return re.sub(r"[\\/:*?\"<>|\s]+", "_", name).strip("_")[:120]
 
 
+def coord(v) -> float | None:
+    """WorkPal 操作记录的经纬度是文字（'51.346720'），D365 的经纬度字段是 Decimal，要传数字。"""
+    try:
+        return round(float(v), 6) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
 def parse_iso(s: str | None) -> datetime | None:
     if not s:
         return None
@@ -633,7 +641,7 @@ class WpSync:
         """一条 WorkPal 操作记录 → D365。返回（写了几步, 写完后的 D365 状态）。D365 已经在这一步之后的，跳过。"""
         rid, no = link["d365_id"], link["order_no"]
         ops = self._ops(link)
-        lat, lng = a.get("latitude"), a.get("longitude")
+        lat, lng = coord(a.get("latitude")), coord(a.get("longitude"))
         n = 0
         if action == A_RECEIVED:
             if cur < ops.ACCEPTED:
