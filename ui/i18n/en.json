@@ -1137,5 +1137,7 @@
   "D365 要先填「是否需要现场培训」才能现场完工，请办公室在 D365 检验单上选好后点「重试」": "D365 needs \"On-site training needed\" filled in before on-site completion; please have the office set it on the D365 inspection order, then click \"Retry\"",
   "{{n}} 个没填结果的检查项已写成 PASSED": "{{n}} check items without a result set to PASSED",
   "试点工程师（D365 里的名字，多个用逗号；WorkPal 里名字不同时写 D365 名字=WorkPal 名字）": "Pilot engineers (names in D365, comma-separated; if the WorkPal name differs, write D365 name=WorkPal name)",
-  "D365 单上没有设备地址，WorkPal 现场先记成「{{a}}」，请办公室在 D365 补上地址": "The D365 order has no equipment address; the WorkPal site is recorded as \"{{a}}\" for now. Please have the office add the address in D365"
+  "D365 单上没有设备地址，WorkPal 现场先记成「{{a}}」，请办公室在 D365 补上地址": "The D365 order has no equipment address; the WorkPal site is recorded as \"{{a}}\" for now. Please have the office add the address in D365",
+  "D365 提交审批还要「{{names}}」照片，WorkPal 里没找到对应说明的照片；请工程师补传（照片说明写 Mileage before departure / Mileage upon arrival），或办公室在 D365 附件里把对应照片改成这一类": "D365 needs the \"{{names}}\" photo(s) before the order can be submitted for approval, and none with a matching caption came from WorkPal. Ask the engineer to upload them (caption \"Mileage before departure\" / \"Mileage upon arrival\"), or change the photo's file type in the D365 attachments",
+  "没查到 D365 附件：{{e}}": "Could not read the D365 attachments: {{e}}"
 }

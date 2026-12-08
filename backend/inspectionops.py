@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -40,6 +41,8 @@ SYNC_TYPES = (SHIPMENT_PDI, ARRIVAL_PDI, HANDOVER, STARTUP, PATROL)
 RISK_TYPES = (HANDOVER, STARTUP, PATROL)      # 英国要先做风险评估
 TRAINING_TYPES = (HANDOVER, STARTUP)          # 要填「是否需要现场培训」
 DEALER_MODE = 20
+SELF_DRIVING = 30                             # 出行方式「自驾」（D365 默认）
+MILEAGE_FILES = {"007": "Mileage photo before departure", "008": "Mileage photo upon arrival"}
 CHECK_PASSED = 10                             # 检查项结果「PASSED」
 NOTE_OTHER = 100
 JOB_TYPE_PDI = ("8", "1")                     # WorkPal 工单类型 Machine PDI、优先级 Routine
@@ -47,7 +50,7 @@ JOB_TYPE_PDI = ("8", "1")                     # WorkPal 工单类型 Machine PDI
 SELECT = ("mcs_consultationorderid,mcs_name,mcs_status,mcs_ordertype,mcs_ispassed,mcs_serviceordermode,_mcs_engineer_value,_mcs_customer_value,"
           "_mcs_equipment_value,mcs_model,mcs_description,mcs_equipmentlocation,mcs_engineerdestination,mcs_customercontact,mcs_telephone,"
           "mcs_equipmentcontactphone,mcs_customerordertime,mcs_dispatchtime,mcs_setofftime,mcs_onsitecompletiontime,mcs_endlatitude,mcs_endlongitude,"
-          "mcs_isneedonsitetrainingnew,mcs_existfault,_mcs_country_value,mcs_systemrunningtime,createdon")
+          "mcs_isneedonsitetrainingnew,mcs_existfault,_mcs_country_value,mcs_systemrunningtime,mcs_travelmode,createdon")
 
 
 def normalize(c: dict) -> dict:
@@ -165,6 +168,29 @@ class InspectionOps(FieldOps):
             raise RuntimeError(tr('D365 要先填「是否需要现场培训」才能现场完工，请办公室在 D365 检验单上选好后点「重试」'))
         n = self.pass_check_items(rid)
         return tr('{{n}} 个没填结果的检查项已写成 PASSED', n=n) if n else ""
+
+    def missing_mileage(self, rid: str, o: dict | None = None) -> list[str]:
+        """自驾去现场的检验单，D365 提交审批要出发前、到达后两张里程照（检验单表单 setRequiredAttachments：
+        自驾、不是出厂 PDI、不是经销商模式时加 7、8 两类必传附件）。返回缺的那几类的名字。"""
+        o = o or self.order(rid)
+        if (o.get("mcs_travelmode") or SELF_DRIVING) != SELF_DRIVING or o.get("mcs_ordertype") == SHIPMENT_PDI \
+                or not self.travel_needed(o):
+            return []
+        have = {f.get("Type") for f in self.files(rid)}
+        return [name for t, name in MILEAGE_FILES.items() if t not in have]
+
+    def files(self, rid: str) -> list[dict]:
+        """单上已有的附件（同附件页的 mcs_QueryUploadFile，一页一页取）。"""
+        out, page = [], 1
+        while True:
+            res = self.d._action("mcs_QueryUploadFile", {"EntityID": rid, "EntityName": self.ENTITY, "Page": page})
+            if isinstance(res.get("Result"), str):
+                res = json.loads(res["Result"])
+            rows = res.get("Results") or []
+            out += rows
+            if not rows or len(out) >= (res.get("TotalCount") or 0):
+                return out
+            page += 1
 
     @staticmethod
     def _need_hours(o: dict, hours: float | None):

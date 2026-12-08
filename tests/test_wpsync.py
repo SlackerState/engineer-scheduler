@@ -111,6 +111,10 @@ class FakeCoOps(FakeOps):
     node_name = staticmethod(I.InspectionOps.node_name)
     travel_needed = I.InspectionOps.travel_needed
     mode = 10
+    missing = ()
+
+    def missing_mileage(self, rid, o=None):
+        return list(self.missing)
 
     def order(self, rid):
         return {**super().order(rid), "_kind": "co", "mcs_serviceordermode": self.mode}
@@ -399,6 +403,14 @@ class InspectionPull(unittest.TestCase):
         self.sync._pull(self.link())
         self.assertEqual(self.ops.calls[-1], ("complete", 4.9))
 
+    def test_missing_mileage_photos_warn_office(self):
+        self.ops.missing = ("Mileage photo upon arrival",)
+        self.sync.wp = FakeWp([act(2, 69), act(3, 74), act(4, 76)], done_ts=str(T0 + 6000))
+        self.sync._pull(self.link())
+        self.assertEqual(self.ops.calls[-1][0], "complete")  # 只提醒，照常完工
+        warns = [r["msg"] for r in self.sync.logs() if r["level"] == "warn"]
+        self.assertTrue(any("Mileage photo upon arrival" in m for m in warns), warns)
+
     def test_dealer_mode_completes_from_accepted(self):
         self.ops.mode = I.DEALER_MODE
         self.sync.wp = FakeWp([act(2, 74), act(3, 76)], done_ts=str(T0 + 6000))
@@ -441,6 +453,18 @@ class InspectionOpsTest(unittest.TestCase):
         patches = [(u, b) for m, u, b, _ in self.sent if m == "PATCH"]
         self.assertEqual(patches, [("mcs_consultationordercheckitems(K1)", {"mcs_checkresult": 10, "mcs_checkresult2": 10}),
                                    ("mcs_consultationordercheckitems(K3)", {"mcs_checkresult2": 10})])
+
+    def test_missing_mileage(self):
+        files = [{"Type": "001"}, {"Type": "007"}]
+        self.ops.files = lambda rid: files
+        o = {"mcs_ordertype": 2, "mcs_travelmode": 30, "mcs_serviceordermode": 10}
+        self.assertEqual(self.ops.missing_mileage("C1", o), ["Mileage photo upon arrival"])
+        files.append({"Type": "008"})
+        self.assertEqual(self.ops.missing_mileage("C1", o), [])
+        files.clear()
+        for other in ({"mcs_travelmode": 40}, {"mcs_ordertype": 1}, {"mcs_serviceordermode": 20}):  # 不自驾 / 出厂 PDI / 经销商模式
+            self.assertEqual(self.ops.missing_mileage("C1", {**o, **other}), [], other)
+        self.assertEqual(len(self.ops.missing_mileage("C1", o)), 2)
 
     def test_complete_and_accept_as_engineer(self):
         with self.ops.as_user("SYS2"):
@@ -544,6 +568,9 @@ class NamesAndFiles(unittest.TestCase):
         self.assertEqual(file_type("Service ticket", kind="co"), "118")
         self.assertEqual(file_type("Service ticket"), "011")
         self.assertEqual(file_type("Serial plate", kind="co"), "001")
+        # 自驾的检验单 D365 要出发前、到达后两张里程照
+        self.assertEqual([file_type(c, kind="co") for c in ("Mileage start", "Odometer before leaving", "Mileage arrive", "Mileage end", "mileage")],
+                         ["007", "007", "008", "008", "008"])
 
 
 class FieldOpsCallerTest(unittest.TestCase):

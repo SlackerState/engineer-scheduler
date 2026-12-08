@@ -144,7 +144,7 @@ FILE_TYPE_OTHER_PHOTO = FILE_TYPE_OTHER_FILE = "011"   # 其他照片
 FILE_TYPES: list[tuple[str, str]] = [
     (r"serial|name ?plate|\bplate\b|\bvin\b|\bpin\b|s/n|铭牌", "001"),                 # 铭牌号
     (r"hour|\bhrs?\b|hour ?meter|工时|小时", "003"),                                     # 工时小时照
-    (r"(start|depart|before).*(mileage|odometer)|(mileage|odometer).*(start|depart|before)", "007"),  # 出发前里程照
+    (r"(start|depart|before|leav).*(mileage|odometer)|(mileage|odometer).*(start|depart|before|leav)", "007"),  # 出发前里程照
     (r"mileage|odometer|里程", "008"),                                                     # 到达后里程照
     (r"job ?sheet|work ?sheet|work ?order|service ?report|工作单", "009"),                 # 服务工作单照
     (r"old.*new|new.*old|replaced|replacement|old part|new part|新旧", "006"),             # 换件新旧对比照
@@ -952,6 +952,15 @@ class WpSync:
         if note:
             self.log("ok", link["order_no"], note, kind="status")
         self._step(link, ops.ONSITE_DONE, when, ops.complete, hours)
+        try:
+            miss = ops.missing_mileage(link["d365_id"], o)
+        except Exception as e:  # 只是提醒，查不到不影响完工
+            miss = []
+            self.log("info", link["order_no"], tr('没查到 D365 附件：{{e}}', e=e), kind="photo")
+        if miss:
+            self.log("warn", link["order_no"], tr('D365 提交审批还要「{{names}}」照片，WorkPal 里没找到对应说明的照片；'
+                                                  '请工程师补传（照片说明写 Mileage before departure / Mileage upon arrival），'
+                                                  '或办公室在 D365 附件里把对应照片改成这一类', names=" / ".join(miss)), kind="photo")
         return n + 1
 
     # ---------- 界面操作 ----------
