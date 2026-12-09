@@ -144,6 +144,21 @@ class FakeWp:
     def document(self, doc_id): return {"title": "Charger serial", "classification": "Photo", "content_type": {"extension": ".jpg"}}
     def download(self, doc_id): return b"JPEG" + doc_id.encode()
     def unassign(self, *a): pass
+    reports: dict = {}  # SANY Service Report：{CHK-…: 填的值}
+
+    def form(self, chk): return {"form_id": "FRM-R", "title": "SANY Service Report", "data": self.reports.get(chk, {})}
+    def form_fields(self, form_id): return REPORT_FIELDS
+
+
+# WorkPal 表单生成器建的 SANY Service Report：字段名是生成的，按标题认
+REPORT_FIELDS = {"number": {"type": "number", "label_text": "Machine hours (hour meter reading)"},
+                 "number_1": {"type": "number", "label_text": "Van mileage when you set off"},
+                 "number_2": {"type": "number", "label_text": "Van mileage when you finished"},
+                 "checkbox_2": {"type": "checkbox", "label_text": "Hour meter photo taken"}}
+
+
+def report(i, chk="CHK-1"):
+    return act(i, 3, related_id=chk, form_title="SANY Service Report", action="Lee Ryan added a completed SANY Service Report on J-1")
 
 
 def act(i, action_id, user=ENG_WP, **kw):
@@ -300,6 +315,35 @@ class Pull(unittest.TestCase):
                                   ("finish_return", "A1", "V1", datetime(2026, 5, 28, 12, 0, tzinfo=timezone.utc))])
         self.sync._pull(self.link())
         self.assertEqual(len([c for c in self.ops.calls if c[0] == "finish_return"]), 1)
+
+    def test_service_report_form_wins_over_notes(self):
+        from backend.wpsync import report_values
+        self.assertEqual(report_values(REPORT_FIELDS, {"number": "2,512", "number_1": "45000", "number_2": "45080.5", "checkbox_2": "1"}),
+                         {"hours": 2512, "before": 45000, "after": 45080.5})
+        self.assertEqual(report_values(REPORT_FIELDS, {"number": "", "number_1": "45000"}), {"before": 45000})
+        self.db.save_settings({"wp_vehicle": True})
+        self.ops.vehicle = {"mcs_servicevehicleid": "V1", "mcs_name": "GL70 CYZ", "mcs_status": 10}
+        mileage = lambda i, nid: act(i, 27, related_id=nid, action="Lee Ryan added a Van Mileage note.")
+        wp = self.sync.wp = FakeWp([act(2, 74), mileage(3, "NOT-1"), act(4, 76), act(5, 27, related_id="NOT-3", action="Lee Ryan added a General note."),
+                                    mileage(6, "NOT-2"), report(7)], done_ts=str(T0 + 6000))
+        wp.texts = {"NOT-1": "45,100", "NOT-2": "45,190", "NOT-3": "Hours 1234.5"}
+        wp.reports = {"CHK-1": {"number": "2512", "number_1": "45000", "number_2": "45080"}}
+        self.sync._pull(self.link())
+        self.assertIn(("complete", 2512), self.ops.calls)  # 表单的小时数优先，不用备注里的 1234.5
+        self.assertIn(("return_api", 45000, 45080), self.ops.calls)  # 表单的里程优先，不用 Van Mileage 备注
+        self.assertTrue(any("SANY Service Report" in l["msg"] for l in self.sync.logs()))
+
+    def test_service_report_bad_mileage_falls_back_to_notes(self):
+        self.db.save_settings({"wp_vehicle": True})
+        self.ops.vehicle = {"mcs_servicevehicleid": "V1", "mcs_name": "GL70 CYZ", "mcs_status": 10}
+        mileage = lambda i, nid: act(i, 27, related_id=nid, action="Lee Ryan added a Van Mileage note.")
+        wp = self.sync.wp = FakeWp([act(2, 74), mileage(3, "NOT-1"), act(4, 76), mileage(5, "NOT-2"), report(6)], done_ts=str(T0 + 6000))
+        wp.texts = {"NOT-1": "45,100", "NOT-2": "45,190"}
+        wp.reports = {"CHK-1": {"number": "", "number_1": "45080", "number_2": "45000"}}  # 完工比出发小：填反了
+        self.sync._pull(self.link())
+        self.assertIn(("return_api", 45100, 45190), self.ops.calls)
+        self.assertIn(("complete", None), self.ops.calls)  # 表单没填小时数、备注也没写：照旧不带小时数
+        self.assertTrue(any("比出发里程" in l["msg"] for l in self.sync.logs()))
 
     def test_van_left_alone_when_already_taken_in_app(self):
         self.db.save_settings({"wp_vehicle": True})

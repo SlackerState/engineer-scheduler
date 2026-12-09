@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS wp_links (
     d365_status INTEGER,
     d365_status_name TEXT DEFAULT '',
     hours REAL,                      -- 工程师在 WorkPal 备注里写的当前工作小时（现场完工要用）
+    form_hours REAL,                 -- SANY Service Report 表单里填的工作小时（比备注优先）
     state TEXT NOT NULL DEFAULT 'open',  -- open 同步中 / done 已完工 / cancelled 已取消 / handed_off 改派给非试点工程师 / error
     error TEXT DEFAULT '',
     retries INTEGER NOT NULL DEFAULT 0,
@@ -81,6 +82,8 @@ CREATE TABLE IF NOT EXISTS wp_part_notes (
 CREATE TABLE IF NOT EXISTS wp_vehicle (
     d365_id TEXT PRIMARY KEY,        -- 这单的服务车：出发时领车、完工时还车
     miles TEXT DEFAULT '',           -- 工程师在 WorkPal 写的 Van Mileage 里程 {备注号: 里程}，按先后
+    form_before REAL,                -- SANY Service Report 表单里填的出发 / 完工里程（比备注优先）
+    form_after REAL,
     apply_id TEXT DEFAULT '',        -- D365 用车申请
     apply_name TEXT DEFAULT '',
     vehicle_id TEXT DEFAULT '',
@@ -119,6 +122,11 @@ HOURS_IN_NOTE = re.compile(r"\b(?:machine\s+)?(?:hours?|hrs?|hour\s*meter|hourme
 RISK_FORM = re.compile(r"added a completed .*risk assessment", re.I)  # WorkPal 的 Dynamic Risk Assessment 表单提交了
 NOTE_TYPE = re.compile(r"(?:added|edited) an? (.+?) note", re.I)  # 操作记录「Lee Ryan added a Van Mileage note.」里的备注类型
 MILEAGE_NOTE = re.compile(r"mileage", re.I)  # WorkPal 的 Van Mileage 备注：车的里程表读数（还车时填用车前 / 后里程）
+# 维修完工表单 SANY Service Report（WorkPal Preferences → Forms 里建的）：按字段的标题认，字段名是 WorkPal 生成的
+REPORT_FORM = re.compile(r"sany service report", re.I)
+REPORT_FIELDS = {"hours": re.compile(r"machine hours|hour meter reading", re.I),
+                 "before": re.compile(r"mileage when you set off", re.I),
+                 "after": re.compile(r"mileage when you finished", re.I)}
 
 
 def note_number(text: str) -> float | None:
@@ -132,6 +140,19 @@ def trip_miles(readings: list[float]) -> tuple[float, float]:
     if len(readings) >= 2:
         return readings[0], readings[-1]
     return 0.0, 0.0
+
+
+def report_values(fields: dict, data: dict) -> dict:
+    """SANY Service Report 填的值 → {hours, before, after}（没填的不给）。fields 是表单模板的字段，data 是填的值。"""
+    out = {}
+    for key, f in fields.items():
+        label = (f.get("label_text") or "") if isinstance(f, dict) else ""
+        for name, pat in REPORT_FIELDS.items():
+            if name not in out and pat.search(label):
+                v = note_number(str(data.get(key) or ""))
+                if v is not None:
+                    out[name] = v
+    return out
 
 
 def note_hours(text: str) -> float | None:
@@ -271,8 +292,15 @@ class WpSync:
             db.conn.executescript(SCHEMA)
             if "kind" not in {r[1] for r in db.conn.execute("PRAGMA table_info(wp_log)")}:
                 db.conn.execute("ALTER TABLE wp_log ADD COLUMN kind TEXT DEFAULT ''")
-            if "kind" not in {r[1] for r in db.conn.execute("PRAGMA table_info(wp_links)")}:
+            cols = {r[1] for r in db.conn.execute("PRAGMA table_info(wp_links)")}
+            if "kind" not in cols:
                 db.conn.execute("ALTER TABLE wp_links ADD COLUMN kind TEXT NOT NULL DEFAULT 'so'")
+            if "form_hours" not in cols:
+                db.conn.execute("ALTER TABLE wp_links ADD COLUMN form_hours REAL")
+            vcols = {r[1] for r in db.conn.execute("PRAGMA table_info(wp_vehicle)")}
+            for c in ("form_before", "form_after"):
+                if c not in vcols:
+                    db.conn.execute(f"ALTER TABLE wp_vehicle ADD COLUMN {c} REAL")
             db.conn.commit()
         self.lock = threading.Lock()
         self.state = {"running": False, "last_run": "", "ok": None, "message": "", "need_login": ""}
@@ -687,6 +715,9 @@ class WpSync:
             if cur == ops.DEPARTED:
                 self._step(link, ops.ARRIVED, when, ops.arrive, None, lat, lng)
                 return n + 1, ops.ARRIVED
+        elif action == A_FORM and REPORT_FORM.search(a.get("form_title") or a.get("action") or "") \
+                and (a.get("related_id") or "").startswith("CHK-"):
+            self._report(link, a["related_id"], cur >= ops.ONSITE_DONE)
         elif action == A_FORM and RISK_FORM.search(a.get("action") or ""):
             # 工程师在 WorkPal 做了 Dynamic Risk Assessment → D365「评估是否通过」勾上（只在真做了的时候勾）
             if not o.get("mcs_ispassed"):
@@ -717,6 +748,25 @@ class WpSync:
                 self.log("ok", no, tr('{{name}} 的备注「{{title}}」已写入 D365 {{where}}', name=link["engineer"], title=title or text[:20], where=where), kind="note")
                 return 1, cur
         return n, cur
+
+    def _report(self, link: dict, chk_id: str, done: bool):
+        """工程师提交了 SANY Service Report：小时数、出发 / 完工里程记下来，现场完工、还车时比备注优先用。"""
+        rid, no = link["d365_id"], link["order_no"]
+        f = self.wp.form(chk_id)
+        vals = report_values(self.wp.form_fields(f["form_id"]), f["data"])
+        if "hours" in vals:
+            self._set_link(rid, form_hours=vals["hours"])
+        before, after = vals.get("before"), vals.get("after")
+        if before is not None and after is not None:
+            self._vehicle_set(rid, form_before=before, form_after=after)
+        dash = "-"
+        self.log("ok", no, tr('{{name}} 提交了 SANY Service Report：工作小时 {{h}}，出发 / 完工里程 {{b}} / {{a}}', name=link["engineer"],
+                              h=format(vals["hours"], "g") if "hours" in vals else dash,
+                              b=format(before, "g") if before is not None else dash,
+                              a=format(after, "g") if after is not None else dash), kind="status")
+        if done:
+            self.log("warn", no, tr('SANY Service Report 是现场完工之后才提交的，D365 的工作小时和还车里程已经按备注写过，'
+                                    '如果不对请办公室在 D365 里改'), kind="status")
 
     def _upload(self, link: dict, doc_id: str) -> int:
         """WorkPal 上传的一张照片 / 一个文件 → D365 工单附件。传过的不再传。"""
@@ -792,7 +842,12 @@ class WpSync:
                 n += 1
             if cur >= F.ONSITE_DONE:
                 readings = list(json.loads(v["miles"] or "{}").values())
-                before, after = trip_miles(readings)
+                form = v["form_before"] is not None and v["form_after"] is not None
+                if form and v["form_after"] < v["form_before"]:
+                    form = False
+                    self._warn_once("warn", link, f"form-miles:{rid}", tr('SANY Service Report 里完工里程 {{a}} 比出发里程 {{b}} 还小，没用表单的里程，改按 Van Mileage 备注',
+                                                                           a=format(v["form_after"], "g"), b=format(v["form_before"], "g")), kind="van")
+                before, after = (v["form_before"], v["form_after"]) if form else trip_miles(readings)
                 if not v["returned_api"]:
                     self.ops.return_vehicle_api(rid, before, after)
                     self._vehicle_set(rid, returned_api=1)
@@ -801,8 +856,10 @@ class WpSync:
                 self._vehicle_set(rid, returned_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"), tries=0, error="")
                 self.log("ok", no, tr('现场完工，已在 D365 还车 {{car}}（用车前 / 后里程 {{b}} / {{a}}）', car=v["vehicle_name"],
                                       b=format(before, "g"), a=format(after, "g")), kind="van")
-                if not readings:
-                    self.log("warn", no, tr('工程师没在 WorkPal 写 Van Mileage 备注，还车里程记 0，请办公室在 D365 用车申请 {{apply}} 里补',
+                if form:
+                    self.log("info", no, tr('还车里程用的是 SANY Service Report 里填的'), kind="van")
+                elif not readings:
+                    self.log("warn", no, tr('工程师没填 SANY Service Report，也没在 WorkPal 写 Van Mileage 备注，还车里程记 0，请办公室在 D365 用车申请 {{apply}} 里补',
                                             apply=v["apply_name"] or v["apply_id"][:8]), kind="van")
                 elif len(readings) == 1:
                     self.log("warn", no, tr('工程师只写了一条 Van Mileage 备注（{{miles}}），分不清是出发还是完工的里程，还车里程记 0，'
@@ -951,7 +1008,8 @@ class WpSync:
             raise RuntimeError(tr('D365 还没到「{{need}}」（现在是 {{s}}），先要有出发和到达', need=tr(ops.node_name(need)), s=tr(ops.node_name(cur))))
         if ops.risk_required(o):
             raise RuntimeError(tr('工程师还没在 WorkPal 提交 Dynamic Risk Assessment，D365「评估是否通过」没勾，不能现场完工；请工程师补做后点「重试」'))
-        hours = self.db.one("SELECT hours FROM wp_links WHERE d365_id=?", (link["d365_id"],))["hours"]
+        row = self.db.one("SELECT hours, form_hours FROM wp_links WHERE d365_id=?", (link["d365_id"],))
+        hours = row["form_hours"] if row["form_hours"] is not None else row["hours"]  # 表单填的优先，没有再用备注 / 照片说明
         with ops.as_user(link["user_id"]):
             note = ops.prepare_complete(link["d365_id"], hours)  # 检验单：没填的检查项写 PASSED
         if note:

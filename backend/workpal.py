@@ -217,6 +217,22 @@ class WorkPal:
         rows = rows if isinstance(rows, list) else []
         return sorted(rows, key=lambda r: int(r.get("id") or 0))
 
+    def form(self, checksheet_id: str) -> dict:
+        """工单上填好的一张表单（CHK-…）：form_id 和 data（{字段名: 填的值}）。"""
+        d = self.serve("get-form-data", checksheet_id=checksheet_id) or {}
+        data = d.get("data")
+        if isinstance(data, str):
+            data = json.loads(data) if data.strip() else {}
+        return {"form_id": d.get("form_id") or "", "title": d.get("title") or "", "data": data or {}}
+
+    def form_fields(self, form_id: str) -> dict:
+        """表单模板最新版的字段：{字段名: {label_text, type, …}}。"""
+        d = self.serve("get-form-structure", form_id=form_id, revision_id="") or {}
+        fields = d.get("form_data")
+        if isinstance(fields, str):
+            fields = json.loads(fields) if fields.strip() else {}
+        return {k: v for k, v in (fields or {}).items() if isinstance(v, dict) and k != "meta"}
+
     def document(self, doc_id: str) -> dict:
         """一张照片 / 一个文件：title（工程师写的说明）、file_name、classification（Photo / Document）、content_type、经纬度。"""
         return (self._call("GET", f"{self.v2}/documents/{doc_id}") or {}).get("data") or {}

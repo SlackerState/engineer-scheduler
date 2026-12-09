@@ -1067,7 +1067,6 @@
   "车辆 {{car}} 在 D365 里还是「使用中」（上一单可能没还车），这单照样领车": "Van {{car}} is still \"in use\" in D365 (the last order may not have returned it); taking it for this order anyway",
   "{{name}} 出发，已在 D365 领车 {{car}}（用车申请 {{apply}}）": "{{name}} set off; van {{car}} taken in D365 (vehicle request {{apply}})",
   "现场完工，已在 D365 还车 {{car}}（用车前 / 后里程 {{b}} / {{a}}）": "On-site complete; van {{car}} returned in D365 (mileage before / after {{b}} / {{a}})",
-  "工程师没在 WorkPal 写 Van Mileage 备注，还车里程记 0，请办公室在 D365 用车申请 {{apply}} 里补": "The engineer wrote no Van Mileage note in WorkPal; return mileage recorded as 0, please fill it in on D365 vehicle request {{apply}}",
   "还车": "return the van",
   "领车": "take the van",
   "自动{{what}}写入 D365 失败：{{e}}": "Failed to {{what}} in D365: {{e}}",
@@ -1167,5 +1166,10 @@
   "建单人": "Created by",
   "工单描述": "Job description",
   "操作记录": "Activity",
-  "工程师只写了一条 Van Mileage 备注（{{miles}}），分不清是出发还是完工的里程，还车里程记 0，请办公室在 D365 用车申请 {{apply}} 里补用车前 / 后里程": "The engineer added only one Van Mileage note ({{miles}}), so it is not clear whether it is the start or end reading; the van was returned with mileage 0. Please fill in the before / after mileage on vehicle request {{apply}} in D365"
+  "工程师只写了一条 Van Mileage 备注（{{miles}}），分不清是出发还是完工的里程，还车里程记 0，请办公室在 D365 用车申请 {{apply}} 里补用车前 / 后里程": "The engineer added only one Van Mileage note ({{miles}}), so it is not clear whether it is the start or end reading; the van was returned with mileage 0. Please fill in the before / after mileage on vehicle request {{apply}} in D365",
+  "工程师没填 SANY Service Report，也没在 WorkPal 写 Van Mileage 备注，还车里程记 0，请办公室在 D365 用车申请 {{apply}} 里补": "The engineer filled in no SANY Service Report and wrote no Van Mileage note in WorkPal; return mileage recorded as 0, please fill it in on D365 vehicle request {{apply}}",
+  "还车里程用的是 SANY Service Report 里填的": "Return mileage taken from the SANY Service Report",
+  "{{name}} 提交了 SANY Service Report：工作小时 {{h}}，出发 / 完工里程 {{b}} / {{a}}": "{{name}} submitted the SANY Service Report: hours {{h}}, start / finish mileage {{b}} / {{a}}",
+  "SANY Service Report 是现场完工之后才提交的，D365 的工作小时和还车里程已经按备注写过，如果不对请办公室在 D365 里改": "The SANY Service Report was submitted after on-site completion; D365 hours and return mileage were already written from the notes, please correct them in D365 if they are wrong",
+  "SANY Service Report 里完工里程 {{a}} 比出发里程 {{b}} 还小，没用表单的里程，改按 Van Mileage 备注": "SANY Service Report finish mileage {{a}} is lower than start mileage {{b}}; the form mileage was not used, Van Mileage notes were used instead"
 }
