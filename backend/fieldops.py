@@ -111,6 +111,12 @@ class FieldOps:
                     break
         return out
 
+    def personnel_by_id(self, pid: str) -> dict:
+        """一个 D365 人员：{id, name, user_id}（手动关联时取原单工程师）。"""
+        r = self._get(f"mcs_personnels({pid})?$select=mcs_name,mcs_personnelid,_mcs_systemuserid_value")
+        return {"id": r.get("mcs_personnelid") or pid, "name": " ".join((r.get("mcs_name") or "").replace("#", " ").split()),
+                "user_id": r.get("_mcs_systemuserid_value") or ""}
+
     def orders_for(self, personnel_ids: list[str], since: datetime) -> list[dict]:
         """派给这些工程师、在 since 之后派工的服务订单（不分状态，已取消的也要，用来撤 WorkPal 的单）。"""
         if not personnel_ids:

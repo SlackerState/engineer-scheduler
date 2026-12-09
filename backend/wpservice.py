@@ -70,8 +70,8 @@ class Service:
         self.sync.stop_link(d365_id)
         return self.state()
 
-    def link_manual(self, order_no: str, job_ref: str) -> dict:
-        self.sync.link_manual(order_no, job_ref)
+    def link_manual(self, order_no: str, job_ref: str = "", engineer: str = "") -> dict:
+        self.sync.link_manual(order_no, job_ref, engineer)
         return self.state()
 
     def d365_detail(self, d365_id: str) -> dict:

@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS wp_links (
     d365_status_name TEXT DEFAULT '',
     hours REAL,                      -- 工程师在 WorkPal 备注里写的当前工作小时（现场完工要用）
     form_hours REAL,                 -- SANY Service Report 表单里填的工作小时（比备注优先）
+    status_done_to INTEGER NOT NULL DEFAULT 0,  -- 手动关联：WorkPal 这条操作和之前的状态操作 D365 已经有了，不再写
     state TEXT NOT NULL DEFAULT 'open',  -- open 同步中 / done 已完工 / cancelled 已取消 / handed_off 改派给非试点工程师 / error
     error TEXT DEFAULT '',
     retries INTEGER NOT NULL DEFAULT 0,
@@ -140,6 +141,30 @@ def trip_miles(readings: list[float]) -> tuple[float, float]:
     if len(readings) >= 2:
         return readings[0], readings[-1]
     return 0.0, 0.0
+
+
+STATUS_ACTIONS = (A_RECEIVED, A_TRAVEL_START, A_TRAVEL_RESUME, A_TRAVEL_STOP, A_STARTED, A_PAUSED)
+
+
+def assignee_ids(job: dict | None) -> list[str]:
+    """WorkPal 工单列表里的 assignees（JSON 串或列表）→ 指派的人（USR-…）。"""
+    a = (job or {}).get("assignees") or []
+    if isinstance(a, str):
+        try:
+            a = json.loads(a)
+        except ValueError:
+            a = []
+    return [x["uri"].rsplit("/", 1)[-1] for x in a if isinstance(x, dict) and x.get("uri")]
+
+
+def status_done_to(log: list[dict], wp_user_id: str, status: int, ops) -> int:
+    """手动关联时 D365 已经在某个状态：工程师在 WorkPal 里最后一次到这个状态的那条操作号。
+    它和之前的状态操作（接收、出发、到达、暂停）不再写 D365，免得改掉 D365 已有的状态；之后的照常写。没有对应的返回 0。"""
+    level = {A_RECEIVED: ops.ACCEPTED, A_TRAVEL_START: ops.DEPARTED, A_TRAVEL_RESUME: ops.DEPARTED,
+             A_TRAVEL_STOP: ops.ARRIVED, A_STARTED: ops.ARRIVED, A_PAUSED: ops.PAUSE}
+    ids = [int(a.get("id") or 0) for a in log if a.get("meta_user") == wp_user_id
+           and level.get(int(a.get("action_id") or 0)) is not None and level[int(a.get("action_id") or 0)] == status]
+    return max(ids, default=0)
 
 
 def report_values(fields: dict, data: dict) -> dict:
@@ -297,6 +322,8 @@ class WpSync:
                 db.conn.execute("ALTER TABLE wp_links ADD COLUMN kind TEXT NOT NULL DEFAULT 'so'")
             if "form_hours" not in cols:
                 db.conn.execute("ALTER TABLE wp_links ADD COLUMN form_hours REAL")
+            if "status_done_to" not in cols:
+                db.conn.execute("ALTER TABLE wp_links ADD COLUMN status_done_to INTEGER NOT NULL DEFAULT 0")
             vcols = {r[1] for r in db.conn.execute("PRAGMA table_info(wp_vehicle)")}
             for c in ("form_before", "form_after"):
                 if c not in vcols:
@@ -619,6 +646,10 @@ class WpSync:
             aid = int(a["id"])
             if a.get("meta_user") != link["wp_user_id"] and int(a.get("action_id") or 0) != A_FILE:
                 # 办公室的人在 WorkPal 里的操作（建单、指派等）不用写 D365；照片 / 文件谁传的都同步
+                self._set_link(rid, last_action_id=aid)
+                continue
+            if aid <= (link.get("status_done_to") or 0) and int(a.get("action_id") or 0) in STATUS_ACTIONS:
+                # 手动关联前 D365 已经到了这个状态：不重写（不改 D365 已有的状态和时间）
                 self._set_link(rid, last_action_id=aid)
                 continue
             when = utc(a.get("timestamp")) or datetime.now(timezone.utc)
@@ -1040,15 +1071,17 @@ class WpSync:
     def stop_link(self, d365_id: str):
         self._set_link(d365_id, state="handed_off")
 
-    def link_manual(self, order_no: str, job_ref: str) -> dict:
-        """人工把一张 WorkPal 工单关联到一张 D365 订单（工程师自己在 WorkPal 开的单、试点之前派的单都行）。
-        之后照常同步：WorkPal 里这单以前的操作也按原来的时间补写进 D365。"""
+    def link_manual(self, order_no: str, job_ref: str = "", engineer: str = "") -> dict:
+        """人工把 D365 的一张订单（试点之前派的、派给非试点工程师的都行）接进同步。
+        - WorkPal 工单号不填：按 D365 订单在 WorkPal 新建一张，指派给 WorkPal 工程师；填了就关联那张（工程师自己开的单）。
+        - D365 保持原单工程师：状态代表他写，不改派。
+        - D365 已有的状态不改：WorkPal 里到 D365 当前状态为止的状态操作跳过，只写之后的新状态；备注、照片、表单照常补写。"""
         no = (order_no or "").strip()
         ref = (job_ref or "").strip().upper()
         if ref and not ref.startswith("J-"):
             ref = "J-" + ref.lstrip("J").lstrip("-")
-        if not no or not ref:
-            raise ValueError(tr('请填 D365 订单号和 WorkPal 工单号'))
+        if not no:
+            raise ValueError(tr('请填 D365 订单号'))
         o = self.ops.find(no) or self.co_ops.find(no)
         if not o:
             raise ValueError(tr('D365 里没找到订单 {{no}}', no=no))
@@ -1062,31 +1095,63 @@ class WpSync:
             raise ValueError(tr('D365 订单 {{no}} 已取消', no=no))
         if status >= ops.ONSITE_DONE:
             raise ValueError(tr('D365 订单 {{no}} 已经现场完工了，不用再同步', no=no))
-        job = next((j for disp, a in (("open", ()), ("closed", ("01-01-2020", "31-12-2035"))) for j in self.wp.jobs(disp, *a)
-                    if (j.get("job_reference") or "").upper() == ref), None)
-        if not job:
-            raise ValueError(tr('WorkPal 里没找到工单 {{ref}}', ref=ref))
-        old = self.db.one("SELECT order_no FROM wp_links WHERE wp_job_id=?", (job["object_id"],))
-        if old:
-            raise ValueError(tr('WorkPal 工单 {{ref}} 已经关联了 D365 订单 {{no}}', ref=ref, no=old["order_no"]))
-        s = self.db.settings()
-        pilots = self._pilots or self._load_pilots(s, engineer_names(s.get("wp_engineers") or ""))[0]
-        eng = next((p for p in pilots if p["id"] == o.get("_mcs_engineer_value")), None)
-        if not eng:
-            raise ValueError(tr('D365 订单 {{no}} 的工程师（{{name}}）不在试点工程师名单里，请先在 D365 派给试点工程师，或把他加进名单',
-                                no=no, name=o.get("_mcs_engineer_value" + FV) or tr('未派工')))
-        if not eng.get("wp_user"):
-            raise ValueError(tr('{{name}} 在 WorkPal 里没有账号', name=eng["name"]))
-        if eng["wp_user"]["id"] not in json.dumps(job.get("assignees") or ""):
-            self.wp.assign(job["object_id"], eng["wp_user"]["id"])
+        if not o.get("_mcs_engineer_value"):
+            raise ValueError(tr('D365 订单 {{no}} 还没派工程师', no=no))
+        d_eng = self.ops.personnel_by_id(o["_mcs_engineer_value"])  # D365 原单工程师：一直保持，状态代表他写
+        if not d_eng.get("user_id"):
+            raise ValueError(tr('D365 订单 {{no}} 的工程师 {{name}} 没有对应的系统用户，没法代表他写状态', no=no, name=d_eng.get("name") or ""))
+        job = None
+        if ref:
+            job = next((j for disp, a in (("open", ()), ("closed", ("01-01-2020", "31-12-2035"))) for j in self.wp.jobs(disp, *a)
+                        if (j.get("job_reference") or "").upper() == ref), None)
+            if not job:
+                raise ValueError(tr('WorkPal 里没找到工单 {{ref}}', ref=ref))
+            old = self.db.one("SELECT order_no FROM wp_links WHERE wp_job_id=?", (job["object_id"],))
+            if old:
+                raise ValueError(tr('WorkPal 工单 {{ref}} 已经关联了 D365 订单 {{no}}', ref=ref, no=old["order_no"]))
+        users = self._cached("wp_users", self.wp.users)
+        by_id = {u["id"]: u for u in users}
+        on_job = [by_id[i] for i in assignee_ids(job) if i in by_id] if job else []
+        if engineer.strip():
+            wp_user = self._wp_user(engineer, users)
+            if not wp_user:
+                raise ValueError(tr('WorkPal 里没找到工程师 {{name}}', name=engineer.strip()))
+        elif len(on_job) == 1:
+            wp_user = on_job[0]
+        elif on_job:
+            raise ValueError(tr('WorkPal 工单 {{ref}} 指派了好几个人，请填 WorkPal 工程师（谁来做这单）', ref=ref))
+        else:
+            wp_user = self._wp_user(d_eng["name"], users)
+            if not wp_user:
+                raise ValueError(tr('请填 WorkPal 工程师（WorkPal 里谁来做这单）'))
+        status_to = 0
+        if job:
+            if wp_user["id"] not in assignee_ids(job):
+                self.wp.assign(job["object_id"], wp_user["id"])
+            status_to = status_done_to(self.wp.action_log(job["object_id"]), wp_user["id"], status, ops)
+        else:
+            job = self._create_job(o, {"wp_user": wp_user})
+            ref = job.get("job_reference") or ""
+            if not ref:
+                try:
+                    ref = ((self.wp.job(job["object_id"]) or {}).get("job") or {}).get("job_reference") or ""
+                except Exception:  # noqa: BLE001 - 只是显示用
+                    pass
         self.db.x("INSERT INTO wp_links(d365_id, order_no, customer, engineer, personnel_id, user_id, wp_job_id, wp_job_ref,"
-                  " wp_user_id, d365_status, d365_status_name, kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                  (rid, no, str(o.get("_mcs_customer_value" + FV) or ""), eng["name"], eng["id"], eng["user_id"],
-                   job["object_id"], ref, eng["wp_user"]["id"], status, ops.status_name(o), ops.KIND))
-        self.log("ok", no, tr('已手动关联 WorkPal 工单 {{ref}}（{{name}}），WorkPal 里这单之前的操作会按原来的时间补写进 D365',
-                              ref=ref, name=eng["name"]), kind="order")
+                  " wp_user_id, d365_status, d365_status_name, kind, status_done_to) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (rid, no, str(o.get("_mcs_customer_value" + FV) or ""), wp_user["name"], d_eng["id"], d_eng["user_id"],
+                   job["object_id"], ref, wp_user["id"], status, ops.status_name(o), ops.KIND, status_to))
+        self.log("ok", no, tr('已手动关联 WorkPal 工单 {{ref}}（{{name}} 做），D365 保持原工程师 {{d365}}；D365 已有的状态不改，只写之后的新状态',
+                              ref=ref or job["object_id"], name=wp_user["name"], d365=d_eng["name"]), kind="order")
         self.start()
-        return {"order_no": no, "job_ref": ref, "engineer": eng["name"]}
+        return {"order_no": no, "job_ref": ref, "engineer": wp_user["name"], "d365_engineer": d_eng["name"]}
+
+    def _wp_user(self, name: str, users: list[dict]) -> dict | None:
+        """按名字找 WorkPal 账号：试点名单里写了「D365名=WorkPal名」的先换成 WorkPal 名；名字两个词前后颠倒也算。"""
+        pairs = engineer_names(self.db.settings().get("wp_engineers") or "")
+        want = next((w for d, w in pairs if name_key(d) == name_key(name)), name).strip()
+        by_name = {norm_name(u["name"]): u for u in users}
+        return by_name.get(norm_name(want)) or by_name.get(norm_name(" ".join(reversed(want.split()))))
 
     # ---------- 详情（工作台点订单号 / 工单号弹出，只读） ----------
     def _link(self, d365_id: str) -> dict:

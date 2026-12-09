@@ -571,7 +571,7 @@ class PilotStart(unittest.TestCase):
 
 
 class ManualLink(unittest.TestCase):
-    """人工把工程师自己在 WorkPal 开的单关联到 D365 指定订单（试点之前派的单也行），之后照常同步。"""
+    """人工把 D365 的一张订单接进同步：关联工程师在 WorkPal 开的单，或在 WorkPal 新建；D365 保持原工程师，已有状态不改。"""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = DB(Path(self.tmp.name) / "t.db")
@@ -579,49 +579,82 @@ class ManualLink(unittest.TestCase):
         self.sync.start = lambda: True
         self.ops = self.sync.ops = FakeOps()
         self.sync.co_ops = FakeCoOps()
+        # D365 原单派给 Fred（不是试点工程师），WorkPal 里是 Charlie 在做
         self.orders = {"2612000777": {"mcs_serviceorderid": "R7", "mcs_ordernumber": "2612000777", "mcs_orderstatus": 20,
                                       "_mcs_engineer_value": "P1", "mcs_dispatchdate": "2026-11-01T08:00:00Z"}}
         self.ops.find = lambda no: self.orders.get(no)
+        self.ops.personnel_by_id = lambda pid: {"id": pid, "name": "Fred Bloggs", "user_id": "SYS1"}
         self.sync.co_ops.find = lambda no: None
-        self.sync._pilots = [{"id": "P1", "name": "Charles Winzar", "user_id": "SYS1", "wp_user": {"id": ENG_WP}}]
+        self.db.save_settings({"wp_engineers": "Charles Winzar=Charlie Winzar"})
         self.assigned = assigned = []
+        self.created = created = []
+        self.log = []
+        test = self
 
         class Wp(FakeWp):
+            def users(self): return [{"id": ENG_WP, "name": "Charlie Winzar"}, {"id": "USR-fred", "name": "Fred Bloggs"}]
             def jobs(self, disp, *a):
-                return {"open": [{"object_id": "JOB-9", "job_reference": "J-02811", "assignees": "[]"}],
+                return {"open": [{"object_id": "JOB-9", "job_reference": "J-02811", "assignees": [{"uri": "/users/" + ENG_WP}]}],
                         "closed": [{"object_id": "JOB-8", "job_reference": "J-02700", "assignees": "[]"}]}[disp]
-
             def assign(self, job_id, user_id): assigned.append((job_id, user_id))
+            def action_log(self, job_id): return test.log
         self.Wp = Wp
         self.sync.wp = Wp([])
+        self.sync._create_job = lambda o, eng: created.append(eng["wp_user"]["id"]) or {"object_id": "JOB-new", "job_reference": "J-03000"}
 
     def tearDown(self):
         self.db.conn.close()
         self.tmp.cleanup()
 
-    def test_link_then_replays_earlier_actions_at_their_times(self):
-        self.assertEqual(self.sync.link_manual(" 2612000777 ", "j-02811"),
-                         {"order_no": "2612000777", "job_ref": "J-02811", "engineer": "Charles Winzar"})
-        self.assertEqual(self.assigned, [("JOB-9", ENG_WP)])  # 工单上没有他：指派给他，他的操作才算
-        link = self.db.one("SELECT * FROM wp_links WHERE d365_id='R7'")
-        self.assertEqual((link["wp_job_id"], link["wp_job_ref"], link["wp_user_id"], link["state"], link["last_action_id"], link["kind"]),
-                         ("JOB-9", "J-02811", ENG_WP, "open", 0, "so"))
-        self.sync.wp = self.Wp([act(1, 55, ENG_WP), act(2, 69), act(3, 74), act(4, 76)])  # 他自己建的单，早就接收、出发、到达了
-        self.sync._pull(link)
-        self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off", "arrive"])
-        self.assertEqual(self.ops.dates[1][1], utc(T0 + 1800))  # 出发时间 = 他在 WorkPal 点出发的时间
+    def link(self):
+        return self.db.one("SELECT * FROM wp_links WHERE d365_id='R7'")
 
-    def test_closed_job_and_digits_only_ref(self):
-        self.sync.link_manual("2612000777", "02700")
-        self.assertEqual(self.db.one("SELECT wp_job_ref FROM wp_links WHERE d365_id='R7'")["wp_job_ref"], "J-02700")
+    def test_link_job_keeps_d365_engineer_and_only_writes_new_states(self):
+        self.ops.status = self.orders["2612000777"]["mcs_orderstatus"] = F.ARRIVED  # D365 里已经到达
+        self.log = [act(1, 69), act(2, 74), act(3, 76), act(4, 27, related_id="NOT-1", action="added a General note."), act(5, 255)]
+        r = self.sync.link_manual(" 2612000777 ", "j-02811")
+        self.assertEqual((r["job_ref"], r["engineer"], r["d365_engineer"]), ("J-02811", "Charlie Winzar", "Fred Bloggs"))
+        self.assertEqual(self.assigned, [])  # 工单上已经是 Charlie
+        link = self.link()
+        # D365 保持原工程师 Fred（代表他写），WorkPal 跟 Charlie 的操作；到达那条以前的状态不再写
+        self.assertEqual((link["personnel_id"], link["user_id"], link["wp_user_id"], link["status_done_to"]), ("P1", "SYS1", ENG_WP, 3))
+        self.sync._pull(link)
+        self.assertEqual([c[0] for c in self.ops.calls], ["progress", "pause"])  # 只写了到达之后的：备注、暂停
+        self.assertTrue(all(u == "SYS1" for u in self.ops.callers))
+        self.assertEqual(self.link()["personnel_id"], "P1")  # 没被当成改派
+
+    def test_paused_in_d365_old_arrival_does_not_resume(self):
+        self.ops.status = self.orders["2612000777"]["mcs_orderstatus"] = F.PAUSE_REPAIR
+        self.log = [act(1, 69), act(2, 74), act(3, 76), act(4, 255), act(5, 74), act(6, 76)]  # 到达、暂停、又出发、又到达
+        self.sync.link_manual("2612000777", "J-02811")
+        self.assertEqual(self.link()["status_done_to"], 4)
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls], ["resume"])  # 只有暂停之后那次到达才恢复维修
+
+    def test_no_job_ref_creates_workpal_job(self):
+        r = self.sync.link_manual("2612000777", "", "Charlie Winzar")
+        self.assertEqual(self.created, [ENG_WP])
+        link = self.link()
+        self.assertEqual((r["job_ref"], link["wp_job_id"], link["personnel_id"], link["status_done_to"]), ("J-03000", "JOB-new", "P1", 0))
+
+    def test_no_job_ref_and_no_engineer_uses_d365_engineers_account(self):
+        self.sync.link_manual("2612000777", "")
+        self.assertEqual(self.created, ["USR-fred"])
+
+    def test_engineer_named_gets_assigned_to_closed_job(self):
+        self.sync.link_manual("2612000777", "02700", "Charles Winzar")  # 试点名单里 Charles Winzar = WorkPal Charlie Winzar
+        self.assertEqual(self.assigned, [("JOB-8", ENG_WP)])
+        self.assertEqual(self.link()["wp_job_ref"], "J-02700")
 
     def test_refused(self):
         with self.assertRaisesRegex(ValueError, "没找到订单"):
             self.sync.link_manual("2612099999", "J-02811")
         with self.assertRaisesRegex(ValueError, "没找到工单"):
             self.sync.link_manual("2612000777", "J-09999")
-        self.orders["2612000777"]["_mcs_engineer_value"] = "P5"
-        with self.assertRaisesRegex(ValueError, "不在试点工程师名单"):
+        with self.assertRaisesRegex(ValueError, "没找到工程师"):
+            self.sync.link_manual("2612000777", "J-02811", "Nobody Here")
+        self.orders["2612000777"]["_mcs_engineer_value"] = None
+        with self.assertRaisesRegex(ValueError, "还没派工程师"):
             self.sync.link_manual("2612000777", "J-02811")
         self.orders["2612000777"].update(_mcs_engineer_value="P1", mcs_orderstatus=F.ONSITE_DONE)
         with self.assertRaisesRegex(ValueError, "现场完工"):

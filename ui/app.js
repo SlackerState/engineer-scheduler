@@ -2411,13 +2411,15 @@ async function wpAction(e) {
   }
 }
 
-// 手动关联：工程师自己在 WorkPal 开的单 → D365 里指定的订单（试点之前派的单也行），之后照常同步
+// 手动关联：D365 指定订单（试点之前派的、派给别的工程师的都行）接进同步；WorkPal 工单可关联已有的，也可新建
 function wpLinkManual() {
   modal(`<h2>${t('手动关联')}</h2>
-    <p class="muted small" style="margin:0">${t('把一张 WorkPal 工单绑到 D365 的一张订单上，之后按正常同步走。WorkPal 里这单之前的操作（接收、出发、到达、备注、照片、完工）会按原来的时间补写进 D365。D365 订单要派给试点工程师，没取消、没现场完工。')}</p>
+    <p class="muted small" style="margin:0">${t('把 D365 的一张订单接进同步。WorkPal 工单号填了就关联那张（比如工程师自己开的单），不填就在 WorkPal 按这张订单新建一张。D365 一直保持原单工程师；D365 已有的状态（接收、出发、到达等）不改，只写之后的新状态，备注、照片、表单照常补写。')}</p>
     <form class="form" id="wl-form" style="display:grid;gap:10px">
       <label>${t('D365 订单号')}<input name="order_no" placeholder="2612012136" autocomplete="off" required></label>
-      <label>${t('WorkPal 工单号')}<input name="job_ref" placeholder="J-02811" autocomplete="off" required></label>
+      <label>${t('WorkPal 工单号（不填就新建）')}<input name="job_ref" placeholder="J-02811" autocomplete="off"></label>
+      <label>${t('WorkPal 工程师（谁来做，可不填）')}<input name="engineer" placeholder="Charlie Winzar" autocomplete="off"></label>
+      <p class="muted small" style="margin:0">${t('工程师不填：用 WorkPal 工单上指派的人；新建的单用 D365 原单工程师的 WorkPal 账号。')}</p>
       <div class="actions"><button type="button" data-close>${t('取消')}</button><button class="primary" type="submit">${t('关联')}</button></div>
     </form>`, (box, close) => {
     $('[data-close]', box).onclick = close;
@@ -2427,7 +2429,7 @@ function wpLinkManual() {
       e.preventDefault();
       const b = $('button[type=submit]', f);
       b.disabled = true; b.textContent = t('正在关联…');
-      const st = await safe(() => api('wp_link_manual', f.order_no.value.trim(), f.job_ref.value.trim()));
+      const st = await safe(() => api('wp_link_manual', f.order_no.value.trim(), f.job_ref.value.trim(), f.engineer.value.trim()));
       b.disabled = false; b.textContent = t('关联');
       if (st) { close(); renderWp(st); toast(t('已关联，正在同步')); }
     };
