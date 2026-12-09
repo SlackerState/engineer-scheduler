@@ -573,6 +573,9 @@ class NamesAndFiles(unittest.TestCase):
         self.assertEqual(file_type("Standard accessories", kind="co"), "012")
         self.assertEqual(file_type("Service ticket", kind="co"), "118")
         self.assertEqual(file_type("Service ticket"), "011")
+        # 维修单有故障时 D365 必传故障近照和故障远照
+        self.assertEqual([file_type(c) for c in ("Fault close", "Fault close-up", "Leak", "Fault wide", "Fault area", "Wide shot of damage", "Whole machine")],
+                         ["004", "004", "004", "005", "005", "005", "002"])
         self.assertEqual(file_type("Serial plate", kind="co"), "001")
         # 自驾的检验单 D365 要出发前、到达后两张里程照
         self.assertEqual([file_type(c, kind="co") for c in ("Mileage start", "Odometer before leaving", "Mileage arrive", "Mileage end", "mileage")],

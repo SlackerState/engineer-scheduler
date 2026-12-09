@@ -148,6 +148,8 @@ FILE_TYPES: list[tuple[str, str]] = [
     (r"mileage|odometer|里程", "008"),                                                     # 到达后里程照
     (r"job ?sheet|work ?sheet|work ?order|service ?report|工作单", "009"),                 # 服务工作单照
     (r"old.*new|new.*old|replaced|replacement|old part|new part|新旧", "006"),             # 换件新旧对比照
+    (r"(fault|damage|leak|broken|crack|issue).*(wide|overall|area|distance|far|general|location)"
+     r"|(wide|overall|area|distance|far|general|location).*(fault|damage|leak|broken|crack|issue)|故障远", "005"),  # 故障远照（维修单有故障时 D365 必传）
     (r"fault|damage|leak|broken|crack|issue|error|close|故障", "004"),                     # 故障近照
     (r"whole|overall|machine|front|back|rear|side|left|right|整机", "002"),                # 整机远照
     (r"customer|客户", "013"),                                                             # 与客户合影
