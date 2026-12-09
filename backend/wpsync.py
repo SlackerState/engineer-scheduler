@@ -127,10 +127,11 @@ def note_number(text: str) -> float | None:
 
 
 def trip_miles(readings: list[float]) -> tuple[float, float]:
-    """用车前 / 后里程：两条以上 = 第一条和最后一条里程表读数；只有一条 = 本次行驶里程（同 App：用车前 0）；没有 = 0。"""
+    """用车前 / 后里程：两条以上 = 第一条和最后一条里程表读数。
+    不到两条记 0（只有一条时分不清是出发还是完工的读数，乱填不如留给办公室补）。"""
     if len(readings) >= 2:
         return readings[0], readings[-1]
-    return (0.0, readings[0]) if readings else (0.0, 0.0)
+    return 0.0, 0.0
 
 
 def note_hours(text: str) -> float | None:
@@ -804,7 +805,9 @@ class WpSync:
                     self.log("warn", no, tr('工程师没在 WorkPal 写 Van Mileage 备注，还车里程记 0，请办公室在 D365 用车申请 {{apply}} 里补',
                                             apply=v["apply_name"] or v["apply_id"][:8]), kind="van")
                 elif len(readings) == 1:
-                    self.log("info", no, tr('只有一条 Van Mileage 备注，按本次行驶里程记（用车前 0）'), kind="van")
+                    self.log("warn", no, tr('工程师只写了一条 Van Mileage 备注（{{miles}}），分不清是出发还是完工的里程，还车里程记 0，'
+                                            '请办公室在 D365 用车申请 {{apply}} 里补用车前 / 后里程', miles=format(readings[0], "g"),
+                                            apply=v["apply_name"] or v["apply_id"][:8]), kind="van")
                 n += 1
             return n
         except NeedLogin:

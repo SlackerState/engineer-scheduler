@@ -275,7 +275,8 @@ class Pull(unittest.TestCase):
     def test_van_taken_on_departure_and_returned_on_completion(self):
         from backend.wpsync import trip_miles
         self.assertEqual(trip_miles([45210, 45230, 45260]), (45210, 45260))
-        self.assertEqual(trip_miles([38.5]), (0, 38.5))  # 只有一条：本次行驶里程（同 App）
+        self.assertEqual(trip_miles([38.5]), (0, 0))  # 只有一条：分不清出发还是完工，记 0 让办公室补
+        self.assertEqual(trip_miles([]), (0, 0))
         self.db.save_settings({"wp_vehicle": True})
         self.ops.vehicle = {"mcs_servicevehicleid": "V1", "mcs_name": "GJ71 RYR", "mcs_status": 10}
         self.ops.fail_pick = 1
