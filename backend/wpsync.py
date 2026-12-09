@@ -689,6 +689,16 @@ class WpSync:
                        state="done" if cur >= ops.ONSITE_DONE else "open", retries=0, error="")
         return steps
 
+    def _travel_mode(self, link: dict, o: dict) -> int:
+        """出发时写进 D365 的出行方式：工程师在 D365 有自己负责的车（或这单已经领了车）→ 自驾；没有 → 地面交通。"""
+        if o.get("_mcs_servicevehicleid_value"):
+            return F.TRAVEL_SELF_DRIVE
+        uid = link["user_id"]
+        if self._cached("van:" + uid, lambda: self.ops.vehicle_for(uid)):
+            return F.TRAVEL_SELF_DRIVE
+        self.log("info", link["order_no"], tr('{{name}} 在 D365 里没有自己负责的车，出行方式写成地面交通（Ground Transportation）', name=link["engineer"]), kind="van")
+        return F.TRAVEL_GROUND
+
     def _fail(self, link: dict, msg: str) -> int:
         n = link["retries"] + 1
         state = "error" if n >= MAX_RETRIES else "open"
@@ -732,7 +742,7 @@ class WpSync:
                 self._step(link, ops.ACCEPTED, when, ops.accept)
                 cur, n = ops.ACCEPTED, n + 1
             if cur == ops.ACCEPTED:
-                self._step(link, ops.DEPARTED, when, ops.set_off, lat, lng)
+                self._step(link, ops.DEPARTED, when, ops.set_off, lat, lng, self._travel_mode(link, o))
                 return n + 1, ops.DEPARTED
             if ops.PAUSE and cur == ops.PAUSE:
                 self.log("info", no, tr('暂停维修后再次出发，D365 保持「暂停维修」，到达后恢复'), kind="status")
@@ -746,7 +756,7 @@ class WpSync:
                 if cur < ops.ACCEPTED:
                     self._step(link, ops.ACCEPTED, when, ops.accept)
                     n += 1
-                self._step(link, ops.DEPARTED, when, ops.set_off, None, None)
+                self._step(link, ops.DEPARTED, when, ops.set_off, None, None, self._travel_mode(link, o))
                 cur, n = ops.DEPARTED, n + 1
             if cur == ops.DEPARTED:
                 self._step(link, ops.ARRIVED, when, ops.arrive, None, lat, lng)
@@ -857,6 +867,10 @@ class WpSync:
                 if o.get("_mcs_servicevehicleid_value") or self.ops.vehicle_applies(rid):
                     self._vehicle_set(rid, skip="app")
                     self.log("info", no, tr('这单已经在 App / D365 里领过车，不再自动领车、还车'), kind="van")
+                    return 0
+                if int(o.get("mcs_travelmode") or F.TRAVEL_SELF_DRIVE) != F.TRAVEL_SELF_DRIVE:
+                    self._vehicle_set(rid, skip="not-driving")
+                    self.log("info", no, tr('这单出行方式是{{mode}}，不领车', mode=o.get("mcs_travelmode" + FV) or tr('地面交通')), kind="van")
                     return 0
                 veh = self.ops.vehicle_for(link["user_id"])
                 if not veh:

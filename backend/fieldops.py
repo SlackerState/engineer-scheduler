@@ -2,7 +2,7 @@
 
 做法照 D365 服务订单表单上的按钮（mcs_/Scripts/Service/ServiceOrder/mcs_serviceorder.js 和它打开的地图页）：
   接收      AcceptOrder：PATCH mcs_orderstatus = 70（已接收），mcs_triggeredby = "UserAccept"
-  出发      NavigationPreview.html 的 handleSetOff：PATCH mcs_orderstatus = 75（已出发）+ mcs_travelmode（30 自驾）、起点经纬度
+  出发      NavigationPreview.html 的 handleSetOff：PATCH mcs_orderstatus = 75（已出发）+ mcs_travelmode（30 自驾；没有自己的车 40 地面交通）、起点经纬度
   到达      Navigation.html 的 handleArrived：PATCH mcs_orderstatus = 90（已到达）+ mcs_arrivaltype = 20（手动到达）、
             mcs_servicemileage（公里）、经纬度（离设备 0.5 公里内时）
   暂停维修  PauseRepair：PATCH mcs_orderstatus = 96 + mcs_repairpausereason，另建 mcs_servicepauserecord（mcs_pausetype 20、mcs_pausetime）
@@ -35,7 +35,7 @@ ACCEPTED, DEPARTED, ARRIVED, PAUSE_REPAIR, ONSITE_DONE = 70, 75, 90, 96, 100
 # 不然 D365 表单提示 RiskAssessmentNotPassed 不让完工（mcs_serviceorder.js；服务代理商模式 20 不查）
 RISK_ORDER_TYPES = {30, 80, 40}  # 这些状态 D365 不让再加配件（同 d365.FINAL_CODES）
 CANCELLED = 15
-TRAVEL_SELF_DRIVE = 30
+TRAVEL_SELF_DRIVE, TRAVEL_GROUND = 30, 40  # 出行方式：自驾、地面交通（中文标签「公共交通」，英文 Ground Transportation）
 ARRIVAL_MANUAL = 20
 PAUSE_TYPE = 20
 # 节点 → 工单上记这个节点时间的字段
@@ -49,7 +49,7 @@ RECORD_PICK, RECORD_RETURN = 10, 20
 HOURS_FIELDS = ("mcs_currentoperatinghours", "mcs_currentdrivingmileage", "mcs_currentoperatingvolume")
 
 ORDER_SELECT = ("mcs_serviceorderid,mcs_ordernumber,mcs_orderstatus,mcs_ordertype,mcs_ispassed,mcs_serviceordermode,_mcs_engineer_value,_mcs_customer_value,"
-                "_mcs_servicevehicleid_value,mcs_setofftime,mcs_onsitecompletiondate,"
+                "_mcs_servicevehicleid_value,mcs_travelmode,mcs_setofftime,mcs_onsitecompletiondate,"
                 "mcs_equipmentno,mcs_equipmentmodel,mcs_orderdescription,mcs_equipmentlocation,mcs_equipmentcontact1,"
                 "mcs_equipmentcontacttel,mcs_appointmenttime,mcs_dispatchdate,mcs_latitude,mcs_longitude,createdon,"
                 + ",".join(HOURS_FIELDS))
@@ -141,8 +141,8 @@ class FieldOps:
     def accept(self, rid: str):
         self._patch(f"{ENTITY_SET}({rid})", {"mcs_orderstatus": ACCEPTED, "mcs_triggeredby": "UserAccept"})
 
-    def set_off(self, rid: str, lat=None, lng=None):
-        body = {"mcs_orderstatus": DEPARTED, "mcs_travelmode": TRAVEL_SELF_DRIVE}
+    def set_off(self, rid: str, lat=None, lng=None, mode: int | None = None):
+        body = {"mcs_orderstatus": DEPARTED, "mcs_travelmode": mode or TRAVEL_SELF_DRIVE}
         if lat is not None and lng is not None:
             body.update(mcs_startlatitude=lat, mcs_startlongitude=lng)
         self._patch(f"{ENTITY_SET}({rid})", body)

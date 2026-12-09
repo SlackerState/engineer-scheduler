@@ -43,7 +43,7 @@ class FakeOps(F.FieldOps):
     def order(self, rid):
         return {"mcs_serviceorderid": rid, "mcs_orderstatus": self.status, "_mcs_engineer_value": "P1",
                 "mcs_ordertype": getattr(self, "order_type", None), "mcs_ispassed": getattr(self, "passed", False),
-                "mcs_dispatchdate": getattr(self, "dispatch", None), "_mcs_servicevehicleid_value": getattr(self, "order_vehicle", None),
+                "mcs_dispatchdate": getattr(self, "dispatch", None), "_mcs_servicevehicleid_value": getattr(self, "order_vehicle", None), "mcs_travelmode": getattr(self, "travel", None),
                 "mcs_setofftime": "2026-05-28T08:30:00Z" if self.status >= self.DEPARTED else None,
                 "mcs_onsitecompletiondate": "2026-05-28T12:00:00Z" if self.status >= self.ONSITE_DONE else None}
 
@@ -67,7 +67,9 @@ class FakeOps(F.FieldOps):
     def pass_risk_assessment(self, rid):
         self.calls.append(("risk_pass",))
         self.passed = True
-    def set_off(self, rid, lat=None, lng=None): self._go("set_off", self.DEPARTED, lat, lng)
+    def set_off(self, rid, lat=None, lng=None, mode=None):
+        self.travel = mode
+        self._go("set_off", self.DEPARTED, lat, lng)
     def arrive(self, rid, km=None, lat=None, lng=None): self._go("arrive", self.ARRIVED)
     def pause(self, rid, reason, when): self._go("pause", self.PAUSE, reason)
     def resume(self, rid, when): self._go("resume", self.ARRIVED)
@@ -344,6 +346,23 @@ class Pull(unittest.TestCase):
         self.assertIn(("return_api", 45100, 45190), self.ops.calls)
         self.assertIn(("complete", None), self.ops.calls)  # 表单没填小时数、备注也没写：照旧不带小时数
         self.assertTrue(any("比出发里程" in l["msg"] for l in self.sync.logs()))
+
+    def test_engineer_without_van_travels_by_ground_transport(self):
+        self.db.save_settings({"wp_vehicle": True})
+        self.ops.vehicle = None  # D365 里没有车辆负责人是他的车
+        self.sync.wp = FakeWp([act(2, 69), act(3, 74)])
+        self.sync._pull(self.link())
+        self.assertEqual(self.ops.travel, F.TRAVEL_GROUND)
+        self.assertFalse([c for c in self.ops.calls if c[0] in ("apply", "pick")])  # 不领车，也不报「没找到车」
+        msgs = [l["msg"] for l in self.sync.logs()]
+        self.assertTrue(any("地面交通" in m for m in msgs))
+        self.assertFalse(any("请办公室在 D365 给这单建用车申请" in m for m in msgs))
+
+    def test_engineer_with_van_self_drives(self):
+        self.ops.vehicle = {"mcs_servicevehicleid": "V1", "mcs_name": "GJ71 RYR", "mcs_status": 10}
+        self.sync.wp = FakeWp([act(2, 69), act(3, 74)])
+        self.sync._pull(self.link())
+        self.assertEqual(self.ops.travel, F.TRAVEL_SELF_DRIVE)
 
     def test_van_left_alone_when_already_taken_in_app(self):
         self.db.save_settings({"wp_vehicle": True})

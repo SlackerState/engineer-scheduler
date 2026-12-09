@@ -1194,5 +1194,8 @@
   "请填 WorkPal 工程师（WorkPal 里谁来做这单）": "Enter the WorkPal engineer (who does this job in WorkPal)",
   "已手动关联 WorkPal 工单 {{ref}}（{{name}} 做），D365 保持原工程师 {{d365}}；D365 已有的状态不改，只写之后的新状态": "Manually linked to WorkPal job {{ref}} (done by {{name}}); D365 keeps the original engineer {{d365}}; statuses D365 already has are left as they are, only later ones are written",
   "未派工": "Not dispatched",
-  "D365 里没有车辆负责人是 {{name}} 的服务车，没有自动领车。请办公室在 D365 给这单建用车申请，或把他设成他那台车的车辆负责人": "No service van in D365 has {{name}} as vehicle manager, so no van was taken. Please create the vehicle application for this order in D365, or set them as vehicle manager of their van"
+  "D365 里没有车辆负责人是 {{name}} 的服务车，没有自动领车。请办公室在 D365 给这单建用车申请，或把他设成他那台车的车辆负责人": "No service van in D365 has {{name}} as vehicle manager, so no van was taken. Please create the vehicle application for this order in D365, or set them as vehicle manager of their van",
+  "{{name}} 在 D365 里没有自己负责的车，出行方式写成地面交通（Ground Transportation）": "{{name}} has no van of their own in D365; travel mode set to Ground Transportation",
+  "这单出行方式是{{mode}}，不领车": "Travel mode for this order is {{mode}}; no van taken",
+  "地面交通": "Ground Transportation"
 }

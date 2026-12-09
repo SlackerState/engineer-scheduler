@@ -134,8 +134,10 @@ class InspectionOps(FieldOps):
         if isinstance(res, dict) and res.get("Result") is False:
             raise RuntimeError(res.get("Description") or tr('D365 没有接收这张检验单'))
 
-    def set_off(self, rid: str, lat=None, lng=None):
+    def set_off(self, rid: str, lat=None, lng=None, mode: int | None = None):
         body = {"mcs_status": DEPARTED}
+        if mode:
+            body["mcs_travelmode"] = mode  # 不写就是 D365 默认的自驾
         if lat is not None and lng is not None:
             body.update(mcs_startlatitude=lat, mcs_startlongitude=lng)
         self._patch(f"{CO_SET}({rid})", body)
