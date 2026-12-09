@@ -1051,7 +1051,7 @@ class WpSync:
                 "client": job.get("client_name") or "", "site": job.get("site_name") or "",
                 "address": site_address(job.get("site_address") or "", job.get("site_postcode") or ""),
                 "contact": job.get("site_contact") or "", "phone": job.get("site_telephone") or "",
-                "description": job.get("job_description") or "", "client_reference": job.get("client_reference") or "",
+                "description": re.sub(r"\n\s*\n(\s*\n)+", "\n\n", (job.get("job_description") or "").strip()), "client_reference": job.get("client_reference") or "",
                 "due": when("required_completion_date"), "started": when("start_date"), "completed": when("completion_date"),
                 "photos": int(job.get("photos_total") or 0), "creator": job.get("creator_name") or "",
                 "parts": [{"code": p.get("part_code") or "", "name": p.get("part_description") or "",
