@@ -475,6 +475,14 @@ class Api:
             self._wpsync.stop_link(d365_id)
         return self.wp_state()
 
+    def wp_link_manual(self, order_no, job_ref):
+        """人工把 WorkPal 工单关联到 D365 订单（工程师自己在 WorkPal 开的单、试点之前派的单）。"""
+        if self._remote.configured():
+            self._remote.call("link_manual", order_no, job_ref, timeout=120)
+        else:
+            self._wpsync.link_manual(order_no, job_ref)
+        return self.wp_state()
+
     def wp_d365_detail(self, d365_id):
         """同步列表点 D365 订单号：订单信息（连着服务器时由服务器读）。"""
         if self._remote.configured():

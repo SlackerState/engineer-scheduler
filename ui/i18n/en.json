@@ -1171,5 +1171,22 @@
   "还车里程用的是 SANY Service Report 里填的": "Return mileage taken from the SANY Service Report",
   "{{name}} 提交了 SANY Service Report：工作小时 {{h}}，出发 / 完工里程 {{b}} / {{a}}": "{{name}} submitted the SANY Service Report: hours {{h}}, start / finish mileage {{b}} / {{a}}",
   "SANY Service Report 是现场完工之后才提交的，D365 的工作小时和还车里程已经按备注写过，如果不对请办公室在 D365 里改": "The SANY Service Report was submitted after on-site completion; D365 hours and return mileage were already written from the notes, please correct them in D365 if they are wrong",
-  "SANY Service Report 里完工里程 {{a}} 比出发里程 {{b}} 还小，没用表单的里程，改按 Van Mileage 备注": "SANY Service Report finish mileage {{a}} is lower than start mileage {{b}}; the form mileage was not used, Van Mileage notes were used instead"
+  "SANY Service Report 里完工里程 {{a}} 比出发里程 {{b}} 还小，没用表单的里程，改按 Van Mileage 备注": "SANY Service Report finish mileage {{a}} is lower than start mileage {{b}}; the form mileage was not used, Van Mileage notes were used instead",
+  "手动关联": "Link manually",
+  "把工程师自己在 WorkPal 开的单关联到 D365 里的订单": "Link a job the engineer opened in WorkPal to an order in D365",
+  "把一张 WorkPal 工单绑到 D365 的一张订单上，之后按正常同步走。WorkPal 里这单之前的操作（接收、出发、到达、备注、照片、完工）会按原来的时间补写进 D365。D365 订单要派给试点工程师，没取消、没现场完工。": "Link a WorkPal job to a D365 order; from then on it syncs as normal. Earlier actions on the WorkPal job (received, travel, arrival, notes, photos, completion) are written to D365 with their original times. The D365 order must be dispatched to a pilot engineer and not be cancelled or completed on site.",
+  "WorkPal 工单号": "WorkPal job no.",
+  "关联": "Link",
+  "正在关联…": "Linking…",
+  "已关联，正在同步": "Linked, syncing now",
+  "请填 D365 订单号和 WorkPal 工单号": "Enter the D365 order no. and the WorkPal job no.",
+  "D365 里没找到订单 {{no}}": "Order {{no}} not found in D365",
+  "D365 订单 {{no}} 已经在同步列表里（WorkPal {{ref}}）": "D365 order {{no}} is already in the sync list (WorkPal {{ref}})",
+  "D365 订单 {{no}} 已取消": "D365 order {{no}} is cancelled",
+  "D365 订单 {{no}} 已经现场完工了，不用再同步": "D365 order {{no}} is already completed on site, nothing to sync",
+  "WorkPal 里没找到工单 {{ref}}": "Job {{ref}} not found in WorkPal",
+  "WorkPal 工单 {{ref}} 已经关联了 D365 订单 {{no}}": "WorkPal job {{ref}} is already linked to D365 order {{no}}",
+  "D365 订单 {{no}} 的工程师（{{name}}）不在试点工程师名单里，请先在 D365 派给试点工程师，或把他加进名单": "The engineer on D365 order {{no}} ({{name}}) is not on the pilot list; dispatch the order to a pilot engineer in D365 or add them to the list first",
+  "{{name}} 在 WorkPal 里没有账号": "{{name}} has no WorkPal account",
+  "已手动关联 WorkPal 工单 {{ref}}（{{name}}），WorkPal 里这单之前的操作会按原来的时间补写进 D365": "Manually linked to WorkPal job {{ref}} ({{name}}); earlier actions on the WorkPal job will be written to D365 with their original times"
 }

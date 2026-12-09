@@ -2411,6 +2411,29 @@ async function wpAction(e) {
   }
 }
 
+// 手动关联：工程师自己在 WorkPal 开的单 → D365 里指定的订单（试点之前派的单也行），之后照常同步
+function wpLinkManual() {
+  modal(`<h2>${t('手动关联')}</h2>
+    <p class="muted small" style="margin:0">${t('把一张 WorkPal 工单绑到 D365 的一张订单上，之后按正常同步走。WorkPal 里这单之前的操作（接收、出发、到达、备注、照片、完工）会按原来的时间补写进 D365。D365 订单要派给试点工程师，没取消、没现场完工。')}</p>
+    <form class="form" id="wl-form" style="display:grid;gap:10px">
+      <label>${t('D365 订单号')}<input name="order_no" placeholder="2612012136" autocomplete="off" required></label>
+      <label>${t('WorkPal 工单号')}<input name="job_ref" placeholder="J-02811" autocomplete="off" required></label>
+      <div class="actions"><button type="button" data-close>${t('取消')}</button><button class="primary" type="submit">${t('关联')}</button></div>
+    </form>`, (box, close) => {
+    $('[data-close]', box).onclick = close;
+    const f = $('#wl-form', box);
+    f.order_no.focus();
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const b = $('button[type=submit]', f);
+      b.disabled = true; b.textContent = t('正在关联…');
+      const st = await safe(() => api('wp_link_manual', f.order_no.value.trim(), f.job_ref.value.trim()));
+      b.disabled = false; b.textContent = t('关联');
+      if (st) { close(); renderWp(st); toast(t('已关联，正在同步')); }
+    };
+  });
+}
+
 // 同步列表点订单号 / 工单号：弹出 D365 订单信息、WorkPal 工单信息（连着服务器时由服务器读，只读）
 const kvHtml = rows => `<dl class="kv">${rows.filter(([, v]) => v !== '' && v != null)
   .map(([k, v]) => `<dt>${esc(t(k))}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
@@ -2619,6 +2642,7 @@ async function init() {
   $('#q-refresh').onclick = loadQuick;
   // WorkPal 同步
   $('#wp-run').onclick = async () => { if (await safe(() => api('wp_run_now'))) setTimeout(loadWp, 500); };
+  $('#wp-link').onclick = wpLinkManual;
   $('#wp-open').onclick = () => api('open_url', (S.boot && S.boot.settings.wp_url) || 'https://sanygroup.workpal.cloud');
   $('#wp-form').onsubmit = saveWp;
   $('#wp-table').onclick = wpAction;

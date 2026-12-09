@@ -390,19 +390,7 @@ class WpSync:
         pairs = engineer_names(s.get("wp_engineers") or "")
         if not pairs:
             return tr('还没选试点工程师')
-        names = [d for d, _ in pairs]
-        starts = self._pilot_starts(s, pairs)
-        pilots = self._cached("pilots:" + "|".join(names), lambda: self.ops.personnel(names))
-        missing = {name_key(n) for n in names} - {name_key(p["name"]) for p in pilots}
-        missing = sorted(n for n in names if name_key(n) in missing)
-        wp_name = {name_key(d): w for d, w in pairs}
-        wp_users = self._cached("wp_users", self.wp.users)
-        by_name = {norm_name(u["name"]): u for u in wp_users}
-        for p in pilots:
-            p["since"] = starts.get(name_key(p["name"])) or datetime.now(timezone.utc)
-            want = wp_name.get(name_key(p["name"])) or p["name"]  # WorkPal 里名字不一样的（D365 Charles Winzar = WorkPal Charlie Winzar）
-            p["wp_user"] = by_name.get(norm_name(want)) or by_name.get(norm_name(" ".join(reversed(want.split()))))
-        self._pilots = pilots
+        pilots, missing = self._load_pilots(s, pairs)
         created = 0
         ids = [p["id"] for p in pilots]
         since = min((p["since"] for p in pilots), default=datetime.now(timezone.utc))
@@ -435,6 +423,23 @@ class WpSync:
         if missing:
             msg += tr('；D365 里没找到工程师：{{names}}', names=", ".join(missing))
         return msg
+
+    def _load_pilots(self, s: dict, pairs: list[tuple[str, str]]) -> tuple[list[dict], list[str]]:
+        """试点工程师：D365 人员 + 对应的 WorkPal 账号（wp_user）+ 从什么时候开始同步（since）。返回（工程师, D365 里没找到的名字）。"""
+        names = [d for d, _ in pairs]
+        starts = self._pilot_starts(s, pairs)
+        pilots = self._cached("pilots:" + "|".join(names), lambda: self.ops.personnel(names))
+        missing = {name_key(n) for n in names} - {name_key(p["name"]) for p in pilots}
+        missing = sorted(n for n in names if name_key(n) in missing)
+        wp_name = {name_key(d): w for d, w in pairs}
+        wp_users = self._cached("wp_users", self.wp.users)
+        by_name = {norm_name(u["name"]): u for u in wp_users}
+        for p in pilots:
+            p["since"] = starts.get(name_key(p["name"])) or datetime.now(timezone.utc)
+            want = wp_name.get(name_key(p["name"])) or p["name"]  # WorkPal 里名字不一样的（D365 Charles Winzar = WorkPal Charlie Winzar）
+            p["wp_user"] = by_name.get(norm_name(want)) or by_name.get(norm_name(" ".join(reversed(want.split()))))
+        self._pilots = pilots
+        return pilots, missing
 
     def _pilot_starts(self, s: dict, pairs: list[tuple[str, str]]) -> dict[str, datetime]:
         """每位试点工程师从什么时候开始同步：加进名单时记下当时（只同步以后新派的单，之前派的他自己在 App 做完）。
@@ -1034,6 +1039,54 @@ class WpSync:
 
     def stop_link(self, d365_id: str):
         self._set_link(d365_id, state="handed_off")
+
+    def link_manual(self, order_no: str, job_ref: str) -> dict:
+        """人工把一张 WorkPal 工单关联到一张 D365 订单（工程师自己在 WorkPal 开的单、试点之前派的单都行）。
+        之后照常同步：WorkPal 里这单以前的操作也按原来的时间补写进 D365。"""
+        no = (order_no or "").strip()
+        ref = (job_ref or "").strip().upper()
+        if ref and not ref.startswith("J-"):
+            ref = "J-" + ref.lstrip("J").lstrip("-")
+        if not no or not ref:
+            raise ValueError(tr('请填 D365 订单号和 WorkPal 工单号'))
+        o = self.ops.find(no) or self.co_ops.find(no)
+        if not o:
+            raise ValueError(tr('D365 里没找到订单 {{no}}', no=no))
+        ops, rid = self._ops(o), o["mcs_serviceorderid"]
+        no = o.get("mcs_ordernumber") or no
+        old = self.db.one("SELECT wp_job_ref FROM wp_links WHERE d365_id=?", (rid,))
+        if old:
+            raise ValueError(tr('D365 订单 {{no}} 已经在同步列表里（WorkPal {{ref}}）', no=no, ref=old["wp_job_ref"]))
+        status = int(o.get("mcs_orderstatus") or 0)
+        if status == ops.CANCELLED:
+            raise ValueError(tr('D365 订单 {{no}} 已取消', no=no))
+        if status >= ops.ONSITE_DONE:
+            raise ValueError(tr('D365 订单 {{no}} 已经现场完工了，不用再同步', no=no))
+        job = next((j for disp, a in (("open", ()), ("closed", ("01-01-2020", "31-12-2035"))) for j in self.wp.jobs(disp, *a)
+                    if (j.get("job_reference") or "").upper() == ref), None)
+        if not job:
+            raise ValueError(tr('WorkPal 里没找到工单 {{ref}}', ref=ref))
+        old = self.db.one("SELECT order_no FROM wp_links WHERE wp_job_id=?", (job["object_id"],))
+        if old:
+            raise ValueError(tr('WorkPal 工单 {{ref}} 已经关联了 D365 订单 {{no}}', ref=ref, no=old["order_no"]))
+        s = self.db.settings()
+        pilots = self._pilots or self._load_pilots(s, engineer_names(s.get("wp_engineers") or ""))[0]
+        eng = next((p for p in pilots if p["id"] == o.get("_mcs_engineer_value")), None)
+        if not eng:
+            raise ValueError(tr('D365 订单 {{no}} 的工程师（{{name}}）不在试点工程师名单里，请先在 D365 派给试点工程师，或把他加进名单',
+                                no=no, name=o.get("_mcs_engineer_value" + FV) or tr('未派工')))
+        if not eng.get("wp_user"):
+            raise ValueError(tr('{{name}} 在 WorkPal 里没有账号', name=eng["name"]))
+        if eng["wp_user"]["id"] not in json.dumps(job.get("assignees") or ""):
+            self.wp.assign(job["object_id"], eng["wp_user"]["id"])
+        self.db.x("INSERT INTO wp_links(d365_id, order_no, customer, engineer, personnel_id, user_id, wp_job_id, wp_job_ref,"
+                  " wp_user_id, d365_status, d365_status_name, kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (rid, no, str(o.get("_mcs_customer_value" + FV) or ""), eng["name"], eng["id"], eng["user_id"],
+                   job["object_id"], ref, eng["wp_user"]["id"], status, ops.status_name(o), ops.KIND))
+        self.log("ok", no, tr('已手动关联 WorkPal 工单 {{ref}}（{{name}}），WorkPal 里这单之前的操作会按原来的时间补写进 D365',
+                              ref=ref, name=eng["name"]), kind="order")
+        self.start()
+        return {"order_no": no, "job_ref": ref, "engineer": eng["name"]}
 
     # ---------- 详情（工作台点订单号 / 工单号弹出，只读） ----------
     def _link(self, d365_id: str) -> dict:

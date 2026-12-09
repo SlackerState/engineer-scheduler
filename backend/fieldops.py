@@ -122,6 +122,12 @@ class FieldOps:
     def order(self, rid: str) -> dict:
         return self._get(f"{ENTITY_SET}({rid})?$select={ORDER_SELECT}")
 
+    def find(self, order_no: str) -> dict | None:
+        """按订单号找服务订单（手动关联用），没有返回 None。"""
+        flt = "mcs_ordernumber eq '{}'".format(order_no.replace("'", "''"))
+        rows = self.d.get_all(f"{ENTITY_SET}?$select={ORDER_SELECT}&$filter={quote(flt)}")
+        return rows[0] if rows else None
+
     def account(self, aid: str) -> dict:
         return self._get(f"accounts({aid})?$select=name,mcs_sapnumber,address1_composite,address1_postalcode")
 

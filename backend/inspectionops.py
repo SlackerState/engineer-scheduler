@@ -105,6 +105,12 @@ class InspectionOps(FieldOps):
     def order(self, rid: str) -> dict:
         return normalize(self._get(f"{CO_SET}({rid})?$select={SELECT}"))
 
+    def find(self, order_no: str) -> dict | None:
+        """按单号找检验单（手动关联用），没有返回 None。"""
+        flt = "mcs_name eq '{}'".format(order_no.replace("'", "''"))
+        rows = self.d.get_all(f"{CO_SET}?$select={SELECT}&$filter={quote(flt)}")
+        return normalize(rows[0]) if rows else None
+
     @staticmethod
     def node_name(status: int) -> str:
         return STATUS_NAMES.get(status, str(status))

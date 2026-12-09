@@ -70,6 +70,10 @@ class Service:
         self.sync.stop_link(d365_id)
         return self.state()
 
+    def link_manual(self, order_no: str, job_ref: str) -> dict:
+        self.sync.link_manual(order_no, job_ref)
+        return self.state()
+
     def d365_detail(self, d365_id: str) -> dict:
         return self.sync.d365_detail(d365_id)
 
@@ -159,7 +163,7 @@ class Service:
         return httpd
 
 
-API = {"state", "run_now", "retry", "stop_link", "d365_detail", "wp_detail", "save_settings", "check", "set_wp_tokens", "d365_login"}
+API = {"state", "run_now", "retry", "stop_link", "link_manual", "d365_detail", "wp_detail", "save_settings", "check", "set_wp_tokens", "d365_login"}
 
 
 def _parse_value(v: str):
