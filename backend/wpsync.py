@@ -971,3 +971,113 @@ class WpSync:
 
     def stop_link(self, d365_id: str):
         self._set_link(d365_id, state="handed_off")
+
+    # ---------- 详情（工作台点订单号 / 工单号弹出，只读） ----------
+    def _link(self, d365_id: str) -> dict:
+        rows = self.db.q("SELECT * FROM wp_links WHERE d365_id=?", (d365_id,))
+        if not rows:
+            raise ValueError(tr('同步列表里没有这一单'))
+        return rows[0]
+
+    def d365_detail(self, d365_id: str) -> dict:
+        """D365 订单的主要信息（服务订单还有配件和借料进度）。"""
+        link = self._link(d365_id)
+        co = link.get("kind") == "co"
+        o = (self.co_ops if co else self.ops).order(d365_id)
+
+        def fv(k):
+            v = o.get(k + FV)
+            return str(v if v not in (None, "") else (o.get(k) if o.get(k) is not None else ""))
+        out = {"kind": link.get("kind") or "so", "order_no": o.get("mcs_ordernumber") or link["order_no"],
+               "type": fv("mcs_ordertype"), "status": fv("mcs_orderstatus"), "customer": fv("_mcs_customer_value"),
+               "engineer": " ".join(fv("_mcs_engineer_value").replace("#", "").split()),
+               "model": o.get("mcs_equipmentmodel") or "", "equipment_no": o.get("mcs_equipmentno") or "",
+               "address": o.get("mcs_equipmentlocation") or "", "contact": o.get("mcs_equipmentcontact1") or "",
+               "phone": o.get("mcs_equipmentcontacttel") or "", "description": o.get("mcs_orderdescription") or "",
+               "created": uk_time(o.get("createdon")), "dispatched": uk_time(o.get("mcs_dispatchdate")),
+               "appointment": uk_time(o.get("mcs_appointmenttime")), "set_off": uk_time(o.get("mcs_setofftime")),
+               "completed": uk_time(o.get("mcs_onsitecompletiondate")),
+               "hours": fv("mcs_systemrunningtime" if co else "mcs_currentoperatinghours"),
+               "url": self.d365.record_url(d365_id, "mcs_consultationorder" if co else "mcs_serviceorder"), "parts": []}
+        if co:
+            out.update(travel_mode=fv("mcs_travelmode"), check_passed=fv("mcs_acceptancepassed"))
+            return out
+        try:
+            parts, borrows = self.ops.parts_and_borrows(d365_id)
+        except NeedLogin:
+            raise
+        except Exception as e:  # noqa: BLE001 - 配件读不到不影响看订单
+            out["parts_error"] = str(e)[:200]
+            return out
+        for p in parts:
+            b = borrows.get(p.get("material_id") or "") or {}
+            out["parts"].append({"part_no": p.get("part_no") or "", "name": p.get("name") or "", "qty": p.get("quantity"),
+                                 "shipped": p.get("shipped_qty"), "request": b.get("code") or "", "erp": b.get("sap_number") or "",
+                                 "status": str(b.get("status") or "")})
+        return out
+
+    def wp_detail(self, d365_id: str) -> dict:
+        """WorkPal 工单的主要信息、配件、操作记录（备注带内容）。"""
+        link = self._link(d365_id)
+        jid = link.get("wp_job_id")
+        if not jid:
+            raise ValueError(tr('这单还没有在 WorkPal 建单'))
+        data = self.wp.job(jid) or {}
+        job = data.get("job") or {}
+
+        def when(k):
+            v = str(job.get(k) or "")
+            return "" if not v or v.startswith("0000") else v[:16]
+        acts, status, notes = [], "", 0
+        for a in self.wp.action_log(jid):
+            aid = int(a.get("action_id") or 0)
+            text = re.sub(r"file DOC-[0-9a-f-]+\.\w+", "a file", a.get("action") or "")
+            row = {"at": (uk_local(utc(a["timestamp"])).strftime("%Y-%m-%d %H:%M") if utc(a.get("timestamp"))
+                          else str(a.get("meta_timestamp") or "")[:16]), "text": text, "note": ""}
+            if aid in (A_NOTE, A_NOTE_EDIT) and a.get("related_id") and notes < 30:
+                notes += 1
+                try:
+                    row["note"] = (self.wp.note(a["related_id"]).get("note") or "").strip()
+                except NeedLogin:
+                    raise
+                except Exception:  # noqa: BLE001 - 备注读不到就只显示操作
+                    pass
+            status = WP_PROGRESS.get(aid, status)
+            acts.append(row)
+        if when("completion_date"):
+            status = "completed"
+        return {"job_ref": job.get("job_reference") or link.get("wp_job_ref") or "", "title": job.get("job_title") or "",
+                "status": status or "not_received", "job_type": job.get("job_type") or "", "priority": job.get("priority") or "",
+                "client": job.get("client_name") or "", "site": job.get("site_name") or "",
+                "address": site_address(job.get("site_address") or "", job.get("site_postcode") or ""),
+                "contact": job.get("site_contact") or "", "phone": job.get("site_telephone") or "",
+                "description": job.get("job_description") or "", "client_reference": job.get("client_reference") or "",
+                "due": when("required_completion_date"), "started": when("start_date"), "completed": when("completion_date"),
+                "photos": int(job.get("photos_total") or 0), "creator": job.get("creator_name") or "",
+                "parts": [{"code": p.get("part_code") or "", "name": p.get("part_description") or "",
+                           "required": p.get("part_quantity_required"), "used": p.get("part_quantity")}
+                          for p in self.wp.parts(jid, data)],
+                "actions": acts[::-1]}
+
+
+# 操作记录 → 工单进度（工作台详情显示）
+WP_PROGRESS = {A_RECEIVED: "received", A_TRAVEL_START: "travelling", A_TRAVEL_RESUME: "travelling", A_TRAVEL_STOP: "arrived",
+               A_STARTED: "working", A_PAUSED: "paused", 4: "completed"}
+
+
+def site_address(address: str, pc: str) -> str:
+    """WorkPal 现场地址 + 邮编（地址里已经有邮编就不再加）。"""
+    if pc and pc.replace(" ", "").lower() not in address.replace(" ", "").lower():
+        return f"{address} {pc}".strip()
+    return address
+
+
+def uk_time(v) -> str:
+    """D365 的 UTC 时间 → 英国当地时间「YYYY-MM-DD HH:MM」。"""
+    if not v:
+        return ""
+    try:
+        dt = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return str(v)
+    return uk_local(dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).strftime("%Y-%m-%d %H:%M")

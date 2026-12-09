@@ -439,3 +439,7 @@ td.st-blank { color: var(--muted); }
 .mc-hist { padding: 4px 0 6px; border-bottom: 1px dashed var(--line); }
 .mc-hist .small { margin-left: 4px; }
 .tag.warn { color: var(--warn); border-color: var(--warn-line); }
+/* WorkPal 工单详情：操作记录 */
+.wp-acts { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r); padding: 4px 0; }
+.wp-acts .wl { grid-template-columns: 84px 1fr; }
+.wp-note { margin-top: 2px; color: var(--ink); white-space: pre-wrap; background: var(--surface-2, rgba(0,0,0,.03)); border-radius: var(--r); padding: 4px 8px; }

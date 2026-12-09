@@ -2335,7 +2335,8 @@ function renderWp(st) {
   renderWhere(st);
   $('#wp-table').innerHTML = st.links.length ? `<thead><tr><th>${t('D365 订单号')}</th><th>${t('WorkPal 工单')}</th><th>${t('工程师')}</th>
     <th>${t('客户')}</th><th>${t('D365 状态')}</th><th>${t('同步')}</th><th>${t('更新时间')}</th><th></th></tr></thead><tbody>` + st.links.map(x => `
-    <tr><td class="mono nowrap">${esc(x.order_no)}</td><td class="mono nowrap">${esc(x.wp_job_ref || '')}</td>
+    <tr><td class="nowrap"><button class="link mono" data-wp-d365="${esc(x.d365_id)}" title="${esc(t('查看 D365 订单信息'))}">${esc(x.order_no)}</button></td>
+      <td class="nowrap">${x.wp_job_id ? `<button class="link mono" data-wp-job="${esc(x.d365_id)}" title="${esc(t('查看 WorkPal 工单信息'))}">${esc(x.wp_job_ref || x.wp_job_id)}</button>` : ''}</td>
       <td class="nowrap">${esc(x.engineer)}</td><td class="cust"><div class="clamp" title="${esc(x.customer)}">${esc(x.customer)}</div></td>
       <td class="nowrap">${esc(x.d365_status_name || '')}</td>
       <td><span class="badge wp-state-${esc(x.state)}">${esc(t(WP_STATE[x.state] || x.state))}</span>${x.error ? `<div class="muted small wrap" data-raw>${esc(x.error)}</div>` : ''}</td>
@@ -2401,10 +2402,71 @@ async function saveWp(e) {
 
 async function wpAction(e) {
   const r = e.target.closest('[data-wp-retry]'), s = e.target.closest('[data-wp-stop]');
+  const dd = e.target.closest('[data-wp-d365]'), dj = e.target.closest('[data-wp-job]');
+  if (dd) return wpD365Detail(dd.dataset.wpD365);
+  if (dj) return wpJobDetail(dj.dataset.wpJob);
   if (r) { const st = await safe(() => api('wp_retry', r.dataset.wpRetry)); if (st) renderWp(st); }
   if (s && confirm(t('这单不再同步，之后工程师在 WorkPal 里的操作不会写进 D365。确定？'))) {
     const st = await safe(() => api('wp_stop_link', s.dataset.wpStop)); if (st) renderWp(st);
   }
+}
+
+// 同步列表点订单号 / 工单号：弹出 D365 订单信息、WorkPal 工单信息（连着服务器时由服务器读，只读）
+const kvHtml = rows => `<dl class="kv">${rows.filter(([, v]) => v !== '' && v != null)
+  .map(([k, v]) => `<dt>${esc(t(k))}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+const num = v => v == null || v === '' ? '' : String(+v);
+
+function wpD365Detail(id) {
+  modal(`<h2>${t('D365 订单')}</h2><div id="wd-body"><div class="empty">${t('正在从 D365 读取…')}</div></div>
+    <div class="actions" id="wd-actions"><button data-close>${t('关闭')}</button></div>`, async (box, close) => {
+    $('[data-close]', box).onclick = close;
+    const o = await safe(() => api('wp_d365_detail', id));
+    if (!o) { close(); return; }
+    $('h2', box).innerHTML = `${t('D365 订单')} <span class="mono">${esc(o.order_no)}</span> <span class="badge">${esc(o.status)}</span>`;
+    const co = o.kind === 'co';
+    $('#wd-body', box).innerHTML = kvHtml([
+      ['订单类型', o.type], ['客户', o.customer], ['工程师', o.engineer], ['机型', o.model], ['设备编号', o.equipment_no],
+      ['设备地址', o.address], ['联系人', [o.contact, o.phone].filter(Boolean).join('  ')], ['问题描述', o.description],
+      ['创建时间', o.created], ['派工时间', o.dispatched], ['预约时间', o.appointment], ['出发时间', o.set_off], ['现场完工时间', o.completed],
+      ['工作小时', o.hours], ...(co ? [['出行方式', o.travel_mode], ['Check Passed', o.check_passed]] : [])])
+      + (o.parts && o.parts.length ? `<b>${t('配件')}</b><table class="grid compact"><thead><tr><th>${t('配件号')}</th><th>${t('名称')}</th>
+        <th>${t('数量')}</th><th>${t('已发货')}</th><th>${t('借料单')}</th><th>${t('借料状态')}</th></tr></thead><tbody>` + o.parts.map(p => `<tr>
+        <td class="mono nowrap">${esc(p.part_no)}</td><td>${esc(p.name)}</td><td>${esc(num(p.qty))}</td><td>${esc(num(p.shipped))}</td>
+        <td class="mono nowrap">${esc(p.request)}${p.erp ? `<div class="sub-line">ERP ${esc(p.erp)}</div>` : ''}</td><td>${esc(p.status || t('待申请'))}</td></tr>`).join('') + '</tbody></table>' : '')
+      + (o.parts_error ? `<div class="check warn-box">${esc(t('配件没读到：{{e}}', {e: o.parts_error}))}</div>` : '')
+      + `<p class="muted small" style="margin:0">${t('时间为英国时间')}</p>`;
+    const acts = $('#wd-actions', box);
+    acts.insertAdjacentHTML('afterbegin', (co ? '' : `<button id="wd-full">${t('打开订单详情')}</button>`)
+      + (o.url ? `<button id="wd-open">${ic('external-link')}${t('在 D365 打开')}</button>` : ''));
+    if ($('#wd-open', box)) $('#wd-open', box).onclick = () => api('open_url', o.url);
+    if ($('#wd-full', box)) $('#wd-full', box).onclick = async () => {
+      const oid = await safe(() => api('open_d365_order', id));
+      if (oid) { close(); openOrder(oid); }
+    };
+  });
+}
+
+const WP_PROGRESS = {not_received: '未接收', received: '已接收', travelling: '出发中', arrived: '已到达', working: '作业中', paused: '已暂停', completed: '已完成'};
+function wpJobDetail(id) {
+  modal(`<h2>${t('WorkPal 工单')}</h2><div id="wj-body"><div class="empty">${t('正在从 WorkPal 读取…')}</div></div>
+    <div class="actions"><button data-close>${t('关闭')}</button></div>`, async (box, close) => {
+    $('[data-close]', box).onclick = close;
+    const j = await safe(() => api('wp_job_detail', id));
+    if (!j) { close(); return; }
+    $('h2', box).innerHTML = `${t('WorkPal 工单')} <span class="mono">${esc(j.job_ref)}</span> <span class="badge">${esc(t(WP_PROGRESS[j.status] || j.status))}</span>`;
+    $('#wj-body', box).innerHTML = kvHtml([
+      ['标题', j.title], ['工单类型', [j.job_type, j.priority].filter(Boolean).join(' · ')], ['客户', j.client], ['现场', j.site],
+      ['地址', j.address !== j.site ? j.address : ''], ['联系人', [j.contact, j.phone].filter(Boolean).join('  ')],
+      ['Client Reference', j.client_reference], ['要求完成', j.due], ['开始时间', j.started], ['完成时间', j.completed],
+      ['照片', j.photos ? String(j.photos) : ''], ['建单人', j.creator], ['工单描述', j.description]])
+      + (j.parts.length ? `<b>${t('配件')}</b><table class="grid compact"><thead><tr><th>${t('配件号')}</th><th>${t('名称')}</th>
+        <th>Required</th><th>Quantity</th></tr></thead><tbody>` + j.parts.map(p => `<tr><td class="mono nowrap">${esc(p.code)}</td>
+        <td>${esc(p.name)}</td><td>${esc(num(p.required))}</td><td>${esc(num(p.used))}</td></tr>`).join('') + '</tbody></table>' : '')
+      + `<b>${t('操作记录')}</b><div class="wp-acts">` + (j.actions.map(a => `<div class="wl"><span class="wl-time">${esc(a.at.slice(5))}</span>
+        <span class="wl-msg">${esc(a.text)}${a.note ? `<div class="wp-note">${esc(a.note)}</div>` : ''}</span></div>`).join('')
+        || `<div class="muted">${esc(t('（暂无）'))}</div>`) + '</div>'
+      + `<p class="muted small" style="margin:0">${t('时间为英国时间')}</p>`;
+  });
 }
 
 // ======================= 同步 =======================

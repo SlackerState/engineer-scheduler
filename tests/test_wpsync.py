@@ -1,6 +1,7 @@
 """WorkPal 同步：时间换算、参数编码、按 WorkPal 操作记录推进 D365。运行：python -m unittest discover tests"""
 import contextlib
 import tempfile
+import types
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -597,6 +598,46 @@ class FieldOpsCallerTest(unittest.TestCase):
             ops.accept("R1")
         ops.accept("R1")
         self.assertEqual([h.get("MSCRMCallerID") for _, h in sent], [None, "SYS1", None])
+
+
+class Detail(unittest.TestCase):
+    """工作台点订单号 / 工单号弹出的详情：只读。"""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = DB(Path(self.tmp.name) / "t.db")
+        self.sync = WpSync(self.db, d365=types.SimpleNamespace(record_url=lambda rid, e: f"url/{e}/{rid}"), wp=None)
+        self.sync.ops = self.ops = FakeOps()
+        self.db.x("INSERT INTO wp_links(d365_id, order_no, wp_job_id, wp_job_ref) VALUES('R1', '2612000001', 'JOB-1', 'J-00001')")
+
+    def tearDown(self):
+        self.db.conn.close()
+        self.tmp.cleanup()
+
+    def test_d365_detail_uk_times_and_parts(self):
+        self.ops.d365_parts = [{"part_no": "60118196", "name": "Switch", "quantity": 2, "shipped_qty": 2, "material_id": "M1"}]
+        self.ops.borrows = {"M1": {"code": "RM-1", "status": "已审批", "sap_number": "8001"}}
+        self.ops.status = self.ops.DEPARTED
+        d = self.sync.d365_detail("R1")
+        self.assertEqual(d["set_off"], "2026-05-28 09:30")  # UTC 08:30 → 英国夏令时 09:30
+        self.assertEqual(d["url"], "url/mcs_serviceorder/R1")
+        self.assertEqual(d["parts"][0], {"part_no": "60118196", "name": "Switch", "qty": 2, "shipped": 2,
+                                         "request": "RM-1", "erp": "8001", "status": "已审批"})
+        with self.assertRaises(ValueError):
+            self.sync.d365_detail("R9")
+
+    def test_wp_detail_progress_notes_newest_first(self):
+        wp = FakeWp([act(1, 23, OFFICE_WP, action="Fred assigned Lee"), act(2, 69, action="Lee received J-00001"),
+                     act(3, 8, action="Lee uploaded file DOC-ab12-cd.jpg to Job J-00001 with caption: Front"),
+                     act(4, 27, related_id="NOT-1", action="Lee added a General note."), act(5, 74, action="Lee started travel")])
+        wp.texts = {"NOT-1": "Hose leaking"}
+        wp.job = lambda jid: {"job": {"job_reference": "J-00001", "required_completion_date": "2026-05-30 08:00:00",
+                                      "completion_date": "0000-00-00 00:00:00", "photos_total": "1"}, "parts": []}
+        self.sync.wp = wp
+        j = self.sync.wp_detail("R1")
+        self.assertEqual((j["status"], j["due"], j["completed"], j["photos"]), ("travelling", "2026-05-30 08:00", "", 1))
+        self.assertEqual(j["actions"][0]["text"], "Lee started travel")
+        self.assertEqual(j["actions"][1]["note"], "Hose leaking")
+        self.assertEqual(j["actions"][2]["text"], "Lee uploaded a file to Job J-00001 with caption: Front")
 
 
 if __name__ == "__main__":

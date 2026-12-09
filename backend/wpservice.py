@@ -70,6 +70,12 @@ class Service:
         self.sync.stop_link(d365_id)
         return self.state()
 
+    def d365_detail(self, d365_id: str) -> dict:
+        return self.sync.d365_detail(d365_id)
+
+    def wp_detail(self, d365_id: str) -> dict:
+        return self.sync.wp_detail(d365_id)
+
     def save_settings(self, data: dict) -> dict:
         data = {k: v for k, v in (data or {}).items() if k in SETTING_KEYS}
         if data.get("wp_enabled") and not self.db.settings().get("wp_since"):
@@ -153,7 +159,7 @@ class Service:
         return httpd
 
 
-API = {"state", "run_now", "retry", "stop_link", "save_settings", "check", "set_wp_tokens", "d365_login"}
+API = {"state", "run_now", "retry", "stop_link", "d365_detail", "wp_detail", "save_settings", "check", "set_wp_tokens", "d365_login"}
 
 
 def _parse_value(v: str):

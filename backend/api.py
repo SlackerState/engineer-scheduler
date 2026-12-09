@@ -475,6 +475,18 @@ class Api:
             self._wpsync.stop_link(d365_id)
         return self.wp_state()
 
+    def wp_d365_detail(self, d365_id):
+        """同步列表点 D365 订单号：订单信息（连着服务器时由服务器读）。"""
+        if self._remote.configured():
+            return self._remote.call("d365_detail", d365_id, timeout=60)
+        return self._wpsync.d365_detail(d365_id)
+
+    def wp_job_detail(self, d365_id):
+        """同步列表点 WorkPal 工单号：WorkPal 里这张工单的信息。"""
+        if self._remote.configured():
+            return self._remote.call("wp_detail", d365_id, timeout=60)
+        return self._wpsync.wp_detail(d365_id)
+
     def quit_app(self):
         """「退出程序」：后台常驻时关窗口不退出，要从这里退。"""
         self._quitting = True

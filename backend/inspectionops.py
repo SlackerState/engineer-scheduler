@@ -52,7 +52,7 @@ JOB_TYPE_PDI = ("8", "1")                     # WorkPal 工单类型 Machine PDI
 SELECT = ("mcs_consultationorderid,mcs_name,mcs_status,mcs_ordertype,mcs_ispassed,mcs_serviceordermode,_mcs_engineer_value,_mcs_customer_value,"
           "_mcs_equipment_value,mcs_model,mcs_description,mcs_equipmentlocation,mcs_engineerdestination,mcs_customercontact,mcs_telephone,"
           "mcs_equipmentcontactphone,mcs_customerordertime,mcs_dispatchtime,mcs_setofftime,mcs_onsitecompletiontime,mcs_endlatitude,mcs_endlongitude,"
-          "mcs_isneedonsitetrainingnew,mcs_existfault,_mcs_country_value,mcs_systemrunningtime,mcs_travelmode,createdon")
+          "mcs_isneedonsitetrainingnew,mcs_existfault,_mcs_country_value,mcs_systemrunningtime,mcs_travelmode,mcs_acceptancepassed,createdon")
 
 
 def normalize(c: dict) -> dict:
