@@ -668,6 +668,27 @@ class ManualLink(unittest.TestCase):
             self.sync.link_manual("2612000888", "J-02811")
 
 
+class VehicleFor(unittest.TestCase):
+    """自动领车只用工程师自己负责的车，不借用他以前申请过的（可能是别人的车）。"""
+    def ops(self, rows):
+        o = F.FieldOps.__new__(F.FieldOps)
+        o.queries = []
+        o.d = types.SimpleNamespace(get_all=lambda path: o.queries.append(path) or rows)
+        return o
+
+    def test_only_vehicles_he_manages(self):
+        o = self.ops([{"mcs_servicevehicleid": "V1", "mcs_name": "GJ71 RYR"}])
+        self.assertEqual(o.vehicle_for("SYS1")["mcs_name"], "GJ71 RYR")
+        self.assertEqual(len(o.queries), 1)
+        self.assertIn("_mcs_vehiclemanager_value", o.queries[0])
+
+    def test_no_own_vehicle_no_fallback(self):
+        o = self.ops([])
+        self.assertIsNone(o.vehicle_for("SYS2"))
+        self.assertEqual(len(o.queries), 1)  # 没再去查他以前的用车申请
+        self.assertIsNone(o.vehicle_for(""))
+
+
 class SiteChoice(unittest.TestCase):
     """D365 单上没有地址时选哪个 WorkPal 现场。"""
     def setUp(self):

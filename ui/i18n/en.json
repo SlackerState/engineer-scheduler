@@ -1062,7 +1062,6 @@
   "出发时自动领车、完工时自动还车（在 D365 建用车申请和领还车记录；工程师已在 App 里领过车的单不管）": "Take the van on departure and return it on completion (creates the vehicle request and take / return records in D365; orders where the engineer already took a van in the app are left alone)",
   "服务车：工程师在 WorkPal 点出发，软件在 D365 用他的服务车领车（同 App 建用车申请，加领车记录，车辆改成使用中）；现场完工后自动还车（同 D365「还车」按钮，加还车记录，车辆改回空闲）。用车前 / 后里程取工程师在 WorkPal 写的 Van Mileage 备注（出发时一条、完工时一条，写里程表读数）；不到两条（没写或只写一条）记 0，并提醒办公室在 D365 里补。": "Service van: when the engineer starts travel in WorkPal, the software takes his service van in D365 (a vehicle request like the app makes, a take record, van set to in use); after on-site completion it returns the van (like the D365 Return Vehicle button: a return record, van set back to free). Mileage before / after comes from the engineer's Van Mileage notes in WorkPal (one at departure, one at completion, odometer reading); with fewer than two notes (none or only one) it is recorded as 0 and the office is reminded to fill it in in D365.",
   "这单已经在 App / D365 里领过车，不再自动领车、还车": "A van was already taken for this order in the app / D365; not taking or returning one automatically",
-  "D365 里没找到 {{name}} 的服务车（车辆负责人是他的车，或他以前用过的车），没有自动领车": "No service van found for {{name}} in D365 (a van he manages or used before); no van taken",
   "车辆 {{car}} 在 D365 里还是「使用中」（上一单可能没还车），这单照样领车": "Van {{car}} is still \"in use\" in D365 (the last order may not have returned it); taking it for this order anyway",
   "{{name}} 出发，已在 D365 领车 {{car}}（用车申请 {{apply}}）": "{{name}} set off; van {{car}} taken in D365 (vehicle request {{apply}})",
   "现场完工，已在 D365 还车 {{car}}（用车前 / 后里程 {{b}} / {{a}}）": "On-site complete; van {{car}} returned in D365 (mileage before / after {{b}} / {{a}})",
@@ -1194,5 +1193,6 @@
   "WorkPal 工单 {{ref}} 指派了好几个人，请填 WorkPal 工程师（谁来做这单）": "WorkPal job {{ref}} has several assignees; enter the WorkPal engineer who does this job",
   "请填 WorkPal 工程师（WorkPal 里谁来做这单）": "Enter the WorkPal engineer (who does this job in WorkPal)",
   "已手动关联 WorkPal 工单 {{ref}}（{{name}} 做），D365 保持原工程师 {{d365}}；D365 已有的状态不改，只写之后的新状态": "Manually linked to WorkPal job {{ref}} (done by {{name}}); D365 keeps the original engineer {{d365}}; statuses D365 already has are left as they are, only later ones are written",
-  "未派工": "Not dispatched"
+  "未派工": "Not dispatched",
+  "D365 里没有车辆负责人是 {{name}} 的服务车，没有自动领车。请办公室在 D365 给这单建用车申请，或把他设成他那台车的车辆负责人": "No service van in D365 has {{name}} as vehicle manager, so no van was taken. Please create the vehicle application for this order in D365, or set them as vehicle manager of their van"
 }

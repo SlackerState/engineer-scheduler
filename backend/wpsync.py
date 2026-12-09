@@ -861,7 +861,7 @@ class WpSync:
                 veh = self.ops.vehicle_for(link["user_id"])
                 if not veh:
                     self._vehicle_set(rid, skip="no-vehicle")
-                    self.log("warn", no, tr('D365 里没找到 {{name}} 的服务车（车辆负责人是他的车，或他以前用过的车），没有自动领车', name=link["engineer"]), kind="van")
+                    self.log("warn", no, tr('D365 里没有车辆负责人是 {{name}} 的服务车，没有自动领车。请办公室在 D365 给这单建用车申请，或把他设成他那台车的车辆负责人', name=link["engineer"]), kind="van")
                     return 0
                 when = parse_iso(o.get("mcs_setofftime")) or datetime.now(timezone.utc)
                 aid, aname = self.ops.create_vehicle_apply(rid, o, veh, link["user_id"], when)

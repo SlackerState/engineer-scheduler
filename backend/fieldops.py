@@ -223,16 +223,13 @@ class FieldOps:
 
     # ---------- 服务车：领车 / 还车 ----------
     def vehicle_for(self, user_id: str) -> dict | None:
-        """工程师的服务车：他是车辆负责人的那台；没有就用他最近一次用车申请的车。"""
+        """工程师的服务车：只认 D365 里车辆负责人是他的那台。没有就返回 None（不自动领车，提醒办公室），
+        不借用他以前申请过的车，免得领到别人的车（比如 Charlie 借过 Lee 的车）。"""
+        if not user_id:
+            return None
         sel = "mcs_servicevehicleid,mcs_name,mcs_status,_mcs_dealerid_value,_mcs_country_value,_mcs_region_value"
         rows = self.d.get_all(f"mcs_servicevehicles?$select={sel}&$orderby=modifiedon desc&$filter="
                               + quote(f"statecode eq 0 and _mcs_vehiclemanager_value eq {user_id}"))
-        if not rows:
-            ap = self.d.get_all("mcs_servicevehicleapplies?$select=_mcs_servicevehicleid_value&$orderby=createdon desc&$top=1&$filter="
-                                + quote(f"_mcs_vehicleuser_value eq {user_id} and _mcs_servicevehicleid_value ne null"))
-            if ap:
-                rows = self.d.get_all(f"mcs_servicevehicles?$select={sel}&$filter="
-                                      + quote(f"mcs_servicevehicleid eq {ap[0]['_mcs_servicevehicleid_value']}"))
         return rows[0] if rows else None
 
     def vehicle_applies(self, rid: str) -> list[dict]:
