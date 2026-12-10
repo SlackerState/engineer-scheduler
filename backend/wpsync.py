@@ -1121,7 +1121,9 @@ class WpSync:
         """人工把 D365 的一张订单（试点之前派的、派给非试点工程师的都行）接进同步。
         - WorkPal 工单号不填：按 D365 订单在 WorkPal 新建一张，指派给 WorkPal 工程师；填了就关联那张（工程师自己开的单）。
         - D365 保持原单工程师：状态代表他写，不改派。
-        - D365 已有的状态不改：WorkPal 里到 D365 当前状态为止的状态操作跳过，只写之后的新状态；备注、照片、表单照常补写。"""
+        - D365 已有的状态不改：WorkPal 里到 D365 当前状态为止的状态操作跳过，只写之后的新状态；备注、照片、表单照常补写。
+        - 已停止同步的单（D365 改派给非试点工程师、或办公室点了停止）可以重新关联：比如 D365 转派给没有 WorkPal 账号的人，
+          WorkPal 里还是原来的工程师做。关联回同一张 WorkPal 工单时接着上次同步到的操作往下写，不重复写备注。"""
         no = (order_no or "").strip()
         ref = (job_ref or "").strip().upper()
         if ref and not ref.startswith("J-"):
@@ -1133,9 +1135,9 @@ class WpSync:
             raise ValueError(tr('D365 里没找到订单 {{no}}', no=no))
         ops, rid = self._ops(o), o["mcs_serviceorderid"]
         no = o.get("mcs_ordernumber") or no
-        old = self.db.one("SELECT wp_job_ref FROM wp_links WHERE d365_id=?", (rid,))
-        if old:
-            raise ValueError(tr('D365 订单 {{no}} 已经在同步列表里（WorkPal {{ref}}）', no=no, ref=old["wp_job_ref"]))
+        prev = self.db.one("SELECT wp_job_ref, wp_job_id, last_action_id, state FROM wp_links WHERE d365_id=?", (rid,))
+        if prev and prev["state"] != "handed_off":
+            raise ValueError(tr('D365 订单 {{no}} 已经在同步列表里（WorkPal {{ref}}）', no=no, ref=prev["wp_job_ref"]))
         status = int(o.get("mcs_orderstatus") or 0)
         if status == ops.CANCELLED:
             raise ValueError(tr('D365 订单 {{no}} 已取消', no=no))
@@ -1152,7 +1154,7 @@ class WpSync:
                         if (j.get("job_reference") or "").upper() == ref), None)
             if not job:
                 raise ValueError(tr('WorkPal 里没找到工单 {{ref}}', ref=ref))
-            old = self.db.one("SELECT order_no FROM wp_links WHERE wp_job_id=?", (job["object_id"],))
+            old = self.db.one("SELECT order_no FROM wp_links WHERE wp_job_id=? AND d365_id<>?", (job["object_id"], rid))
             if old:
                 raise ValueError(tr('WorkPal 工单 {{ref}} 已经关联了 D365 订单 {{no}}', ref=ref, no=old["order_no"]))
         users = self._cached("wp_users", self.wp.users)
@@ -1183,10 +1185,13 @@ class WpSync:
                     ref = ((self.wp.job(job["object_id"]) or {}).get("job") or {}).get("job_reference") or ""
                 except Exception:  # noqa: BLE001 - 只是显示用
                     pass
+        last = prev["last_action_id"] if prev and prev["wp_job_id"] == job["object_id"] else 0  # 同一张单：接着上次的往下写
+        if prev:
+            self.db.x("DELETE FROM wp_links WHERE d365_id=?", (rid,))
         self.db.x("INSERT INTO wp_links(d365_id, order_no, customer, engineer, personnel_id, user_id, wp_job_id, wp_job_ref,"
-                  " wp_user_id, d365_status, d365_status_name, kind, status_done_to) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  " wp_user_id, d365_status, d365_status_name, kind, status_done_to, last_action_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   (rid, no, str(o.get("_mcs_customer_value" + FV) or ""), wp_user["name"], d_eng["id"], d_eng["user_id"],
-                   job["object_id"], ref, wp_user["id"], status, ops.status_name(o), ops.KIND, status_to))
+                   job["object_id"], ref, wp_user["id"], status, ops.status_name(o), ops.KIND, status_to, last))
         self.log("ok", no, tr('已手动关联 WorkPal 工单 {{ref}}（{{name}} 做），D365 保持原工程师 {{d365}}；D365 已有的状态不改，只写之后的新状态',
                               ref=ref or job["object_id"], name=wp_user["name"], d365=d_eng["name"]), kind="order")
         self.start()

@@ -676,6 +676,27 @@ class ManualLink(unittest.TestCase):
         self.assertTrue(all(u == "SYS1" for u in self.ops.callers))
         self.assertEqual(self.link()["personnel_id"], "P1")  # 没被当成改派
 
+    def test_relink_after_reassigned_to_engineer_without_workpal(self):
+        # 原来同步着（Charlie 做），D365 转派给没有 WorkPal 账号的 Fred → 自动停止同步；重新关联：D365 归 Fred，WorkPal 还是 Charlie 做
+        self.ops.status = self.orders["2612000777"]["mcs_orderstatus"] = F.ACCEPTED
+        self.db.x("INSERT INTO wp_links(d365_id, order_no, engineer, personnel_id, user_id, wp_job_id, wp_job_ref, wp_user_id, last_action_id, state)"
+                  " VALUES('R7', '2612000777', 'Charlie Winzar', 'P-charlie', 'SYS-charlie', 'JOB-9', 'J-02811', ?, 4, 'handed_off')", (ENG_WP,))
+        self.log = [act(1, 69), act(2, 27, related_id="NOT-1", action="added a General note."), act(3, 23, OFFICE_WP),
+                    act(4, 24, OFFICE_WP), act(5, 74)]
+        r = self.sync.link_manual("2612000777", "J-02811", "Charlie Winzar")
+        self.assertEqual((r["engineer"], r["d365_engineer"]), ("Charlie Winzar", "Fred Bloggs"))
+        link = self.link()
+        self.assertEqual((link["personnel_id"], link["user_id"], link["wp_user_id"], link["state"], link["last_action_id"]),
+                         ("P1", "SYS1", ENG_WP, "open", 4))  # 接着上次的往下写
+        self.sync._pull(link)
+        self.assertEqual([c[0] for c in self.ops.calls], ["set_off"])  # 之前的备注不重写
+        self.assertEqual(self.ops.callers, ["SYS1"])  # 代表 D365 现在的工程师 Fred 写
+
+    def test_relink_refused_while_still_syncing(self):
+        self.db.x("INSERT INTO wp_links(d365_id, order_no, wp_job_ref, state) VALUES('R7', '2612000777', 'J-02811', 'open')")
+        with self.assertRaises(ValueError):
+            self.sync.link_manual("2612000777", "J-02811")
+
     def test_paused_in_d365_old_arrival_does_not_resume(self):
         self.ops.status = self.orders["2612000777"]["mcs_orderstatus"] = F.PAUSE_REPAIR
         self.log = [act(1, 69), act(2, 74), act(3, 76), act(4, 255), act(5, 74), act(6, 76)]  # 到达、暂停、又出发、又到达
