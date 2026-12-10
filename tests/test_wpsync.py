@@ -198,6 +198,40 @@ class Pull(unittest.TestCase):
         link = self.link()
         self.assertEqual((link["state"], link["last_action_id"], link["d365_status"]), ("done", 9, F.ONSITE_DONE))
 
+    def test_pause_logged_by_complete_is_not_a_repair_pause(self):
+        # App 点完成：先自动记一条「paused」停计时，几秒后才是「completed」。D365 不写暂停维修，直接现场完工
+        log = [act(2, 74), act(3, 76), act(4, 72), act(5, 255), {**act(6, 4), "timestamp": str(T0 + 5 * 600 + 9)}]
+        self.sync.wp = FakeWp(log, done_ts=str(T0 + 5 * 600 + 9))
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off", "arrive", "complete"])
+        self.assertEqual(self.link()["last_action_id"], 6)
+
+    def test_real_pause_then_complete_much_later_is_still_written(self):
+        log = [act(2, 74), act(3, 76), act(4, 255), act(5, 4)]  # 暂停 10 分钟后才完成：真的暂停维修
+        self.sync.wp = FakeWp(log, done_ts=str(T0 + 3000))
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off", "arrive", "pause", "resume", "complete"])
+
+    def test_fresh_pause_waits_for_possible_complete(self):
+        from unittest import mock
+        import backend.wpsync as W
+        now = utc(T0 + 4 * 600 + 30)  # 暂停才 30 秒，后面还没有别的操作
+        real = W.datetime
+
+        class Clock(real):
+            @classmethod
+            def now(cls, tz=None): return now
+        log = [act(2, 74), act(3, 76), act(4, 255), act(5, 8, OFFICE_WP, related_id="DOC-1")]
+        self.sync.wp = FakeWp(log)
+        with mock.patch.object(W, "datetime", Clock):
+            self.sync._pull(self.link())
+            self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off", "arrive"])
+            self.assertEqual(self.link()["last_action_id"], 3)  # 停在暂停前，下一轮再看
+            now = utc(T0 + 4 * 600 + 301)  # 过了 5 分钟还没完成：真的暂停
+            self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls], ["accept", "set_off", "arrive", "pause", "upload"])
+        self.assertEqual(self.link()["last_action_id"], 5)
+
     def test_auto_accept_at_dispatch_time_as_engineer(self):
         self.db.save_settings({"wp_auto_accept": True})
         self.ops.dispatch = "2026-05-28T08:00:00Z"

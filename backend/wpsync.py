@@ -24,7 +24,7 @@ from .d365 import FV
 from .db import DB
 from . import fieldops as F
 from .inspectionops import InspectionOps
-from .workpal import (A_FILE, A_FORM, A_TRAVEL_RESUME, A_NOTE, A_NOTE_EDIT, A_PAUSED, A_RECEIVED, A_STARTED, A_TRAVEL_START, A_TRAVEL_STOP, WorkPal, norm_name,
+from .workpal import (A_COMPLETED, A_FILE, A_FORM, A_TRAVEL_RESUME, A_NOTE, A_NOTE_EDIT, A_PAUSED, A_RECEIVED, A_STARTED, A_TRAVEL_START, A_TRAVEL_STOP, WorkPal, norm_name,
                       postcode, uk_local, utc)
 
 SCHEMA = """
@@ -144,6 +144,21 @@ def trip_miles(readings: list[float]) -> tuple[float, float]:
 
 
 STATUS_ACTIONS = (A_RECEIVED, A_TRAVEL_START, A_TRAVEL_RESUME, A_TRAVEL_STOP, A_STARTED, A_PAUSED)
+PAUSE_SETTLE_SEC = 300  # 暂停后这么久内就完成了：是 App 点完成时自动停计时，不是真的暂停维修
+
+
+def timer_stop_pause(pause: dict, later: list[dict], now: datetime) -> str:
+    """WorkPal App 点完成时先自动记一条「paused」停计时，几秒后才是「completed」：这条暂停不该在 D365 写暂停维修
+    （不然 D365 多一条恢复时间早于暂停时间的暂停记录）。
+    返回 skip 跳过这条暂停 / wait 刚暂停、后面还没别的状态操作，下一轮再看 / 空 真的暂停维修。"""
+    t = utc(pause.get("timestamp"))
+    nxt = next((b for b in later if int(b.get("action_id") or 0) in (*STATUS_ACTIONS, A_COMPLETED)), None)
+    if nxt is None:
+        return "wait" if t and now - t < timedelta(seconds=PAUSE_SETTLE_SEC) else ""
+    t2 = utc(nxt.get("timestamp"))
+    if int(nxt.get("action_id") or 0) == A_COMPLETED and t and t2 and t2 - t <= timedelta(seconds=PAUSE_SETTLE_SEC):
+        return "skip"
+    return ""
 
 
 def assignee_ids(job: dict | None) -> list[str]:
@@ -650,7 +665,8 @@ class WpSync:
             cur, steps = ops.ACCEPTED, 1
             self._set_link(rid, d365_status=cur, retries=0, error="")
         actions = [a for a in self.wp.action_log(link["wp_job_id"]) if int(a.get("id") or 0) > link["last_action_id"]]
-        for a in actions:
+        now = datetime.now(timezone.utc)
+        for i, a in enumerate(actions):
             aid = int(a["id"])
             if a.get("meta_user") != link["wp_user_id"] and int(a.get("action_id") or 0) != A_FILE:
                 # 办公室的人在 WorkPal 里的操作（建单、指派等）不用写 D365；照片 / 文件谁传的都同步
@@ -660,6 +676,14 @@ class WpSync:
                 # 手动关联前 D365 已经到了这个状态：不重写（不改 D365 已有的状态和时间）
                 self._set_link(rid, last_action_id=aid)
                 continue
+            if int(a.get("action_id") or 0) == A_PAUSED:
+                stop = timer_stop_pause(a, actions[i + 1:], now)
+                if stop == "wait":
+                    break  # 刚暂停：等一会儿看是不是紧接着点了完成，下一轮再处理
+                if stop == "skip":
+                    self._set_link(rid, last_action_id=aid)
+                    link["last_action_id"] = aid
+                    continue
             when = utc(a.get("timestamp")) or datetime.now(timezone.utc)
             try:
                 done, cur = self._apply(link, o, cur, int(a.get("action_id") or 0), a, when)
@@ -1265,7 +1289,7 @@ class WpSync:
 
 # 操作记录 → 工单进度（工作台详情显示）
 WP_PROGRESS = {A_RECEIVED: "received", A_TRAVEL_START: "travelling", A_TRAVEL_RESUME: "travelling", A_TRAVEL_STOP: "arrived",
-               A_STARTED: "working", A_PAUSED: "paused", 4: "completed"}
+               A_STARTED: "working", A_PAUSED: "paused", A_COMPLETED: "completed"}
 
 
 def site_address(address: str, pc: str) -> str:
