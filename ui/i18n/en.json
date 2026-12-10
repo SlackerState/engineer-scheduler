@@ -1197,5 +1197,6 @@
   "D365 里没有车辆负责人是 {{name}} 的服务车，没有自动领车。请办公室在 D365 给这单建用车申请，或把他设成他那台车的车辆负责人": "No service van in D365 has {{name}} as vehicle manager, so no van was taken. Please create the vehicle application for this order in D365, or set them as vehicle manager of their van",
   "{{name}} 在 D365 里没有自己负责的车，出行方式写成地面交通（Ground Transportation）": "{{name}} has no van of their own in D365; travel mode set to Ground Transportation",
   "这单出行方式是{{mode}}，不领车": "Travel mode for this order is {{mode}}; no van taken",
-  "地面交通": "Ground Transportation"
+  "地面交通": "Ground Transportation",
+  "D365 登录账号没有权限读客户「{{name}}」的详情，按订单上的客户名和设备位置在 WorkPal 找 / 建客户（没有 SAP 编号）": "The D365 sign-in account has no permission to read customer \"{{name}}\"; finding / creating the WorkPal client from the customer name and equipment location on the order (no SAP number)"
 }

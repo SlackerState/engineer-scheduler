@@ -829,3 +829,56 @@ class Detail(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+class ClientWithoutAccountAccess(unittest.TestCase):
+    """登录账号读不到别的业务部门的客户（403）：按订单上的客户名和设备位置找 / 建 WorkPal 客户。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = DB(Path(self.tmp.name) / "t.db")
+        self.sync = WpSync(self.db, d365=None, wp=None)
+        ops = FakeOps()
+
+        def account(aid):
+            raise RuntimeError("D365 返回错误 403：user with id U does not have ReadAccess right(s) for record with id A of entity 客户.")
+        ops.account = account
+        self.sync.ops = ops
+        self.created = []
+        sync = self
+
+        class Wp:
+            clients = []
+            def all_clients(self): return self.clients
+            def contract_groups(self): return [{"object_id": "CGR-1", "contract_group_name": "Direct Customer"}]
+            def create_client(self, gid, name, address, sap=""):
+                sync.created.append((gid, name, address, sap))
+                return "CLI-NEW"
+        self.wp = self.sync.wp = Wp()
+        self.order = {"mcs_ordernumber": "2612013453", "_mcs_customer_value": "ACC-1",
+                      "_mcs_customer_value@OData.Community.Display.V1.FormattedValue": "JAMES JAMIESON ARDLETHEN DEVELOPMENTS LIMITED",
+                      "mcs_equipmentlocation": "Ardlethen, Ellon, AB41 8PB"}
+
+    def tearDown(self):
+        self.db.conn.close()
+        self.tmp.cleanup()
+
+    def test_matches_existing_client_by_order_customer_name(self):
+        self.wp.clients = [{"object_id": "CLI-9", "group_id": "CGR-2", "client_name": "James Jamieson Ardlethen Developments Ltd", "client_id": ""}]
+        self.assertEqual(self.sync._client(self.order), ("CGR-2", "CLI-9"))
+        self.assertEqual(self.created, [])
+        self.assertTrue(self.db.one("SELECT 1 n FROM wp_log WHERE level='warn' AND order_no='2612013453'"))
+
+    def test_creates_client_from_order_when_not_found(self):
+        self.assertEqual(self.sync._client(self.order), ("CGR-1", "CLI-NEW"))
+        self.assertEqual(self.created, [("CGR-1", "JAMES JAMIESON ARDLETHEN DEVELOPMENTS LIMITED", "Ardlethen, Ellon, AB41 8PB", "")])
+        # 记住了，下一单同一客户不再读 D365
+        self.assertEqual(self.sync._client(self.order), ("CGR-1", "CLI-NEW"))
+        self.assertEqual(len(self.created), 1)
+
+    def test_other_errors_still_fail(self):
+        def account(aid):
+            raise RuntimeError("D365 返回错误 500：boom")
+        self.sync.ops.account = account
+        with self.assertRaises(RuntimeError):
+            self.sync._client(self.order)

@@ -524,7 +524,15 @@ class WpSync:
         known = self.db.one("SELECT * FROM wp_clients WHERE account_id=?", (aid,)) if aid else None
         if known:
             return known["wp_group_id"], known["wp_client_id"]
-        acc = self.ops.account(aid) if aid else {}
+        try:
+            acc = self.ops.account(aid) if aid else {}
+        except RuntimeError as e:
+            # 登录账号读不到别的业务部门的客户（如「重机英国子公司」的 C&O 客户，D365 返回 403）：用订单上带的客户名和设备位置建
+            if "403" not in str(e):
+                raise
+            acc = {}
+            self.log("warn", o.get("mcs_ordernumber"), tr('D365 登录账号没有权限读客户「{{name}}」的详情，按订单上的客户名和设备位置在 WorkPal 找 / 建客户（没有 SAP 编号）',
+                                                          name=str(o.get("_mcs_customer_value" + FV) or aid)), kind="order")
         name = acc.get("name") or str(o.get("_mcs_customer_value" + FV) or "") or tr('未知客户')
         sap = (acc.get("mcs_sapnumber") or "").lstrip("0")
         clients = self._cached("wp_clients", self.wp.all_clients)
