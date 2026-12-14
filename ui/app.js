@@ -1768,11 +1768,14 @@ async function loadOrderFees(oid) {
   (S.fees ||= {})[oid] = r.fees;
   const cur = (r.fees.find(f => f.amount_text) || {}).amount_text?.match(/^\D*/)[0] || '';
   const total = r.fees.reduce((a, f) => a + Number(f.amount || 0), 0);
+  const wrongNames = r.fees.filter(f => f.name_wrong);
   box.innerHTML = `<div class="row"><span class="muted small">${t('共 {{n}} 项，合计', {n: r.fees.length})} <b>${esc(cur)}${total.toFixed(2)}</b></span>
       <button class="link" id="od-fees-refresh" style="margin-left:auto">${ic('refresh', 'sm')} ${t('从 D365 刷新')}</button></div>
     ${feesOpen(code) ? `<div class="row"><button id="od-fee-add">${ic('plus')}${t('添加费用')}</button>
       <span class="muted small">${t('单价默认按 D365 价格表；数量、单价、是否收费可以直接改，改完点保存，金额由 D365 重算；删除请到 D365 里操作')}</span></div>`
       : `<div class="muted small">${esc(t('当前状态 D365 不允许加其他费用（派工之后、现场完工及以前才可以）'))}</div>`}
+    ${feesEditable(code) && wrongNames.length ? `<div class="row"><span class="small warn">${ic('alert-triangle', 'sm')} ${esc(t('{{n}} 项费用的名称是空的或不是英文（D365 / 服务报告上显示不对）', {n: wrongNames.length}))}</span>
+      <button class="link" id="od-fee-names">${t('名称改成英文')}</button></div>` : ''}
     ${r.fees.length ? `<table class="grid compact fees-tb"><thead><tr><th>${t('费用')}</th><th>${t('数量')}</th><th>${t('单价')}</th><th>${t('金额')}</th><th>${t('收费')}</th><th></th></tr></thead><tbody>` +
       r.fees.map(f => `<tr data-fee="${esc(f.id)}" data-name="${esc(feeName(f))}"><td><span class="tag" style="margin:0 4px 0 0">${esc(f.type)}</span>${esc(feeName(f))}${f.description ? `<div class="sub-line" data-raw>${esc(f.description)}</div>` : ''}</td>
         ${feesEditable(code)
@@ -1786,6 +1789,12 @@ async function loadOrderFees(oid) {
         <td>${feesEditable(code) ? `<button class="link" data-save-fee hidden>${t('保存')}</button>` : ''}</td></tr>`).join('') + '</tbody></table>'
       : `<div class="muted small">${t('这单还没有其他费用')}</div>`}`;
   $('#od-fees-refresh').onclick = () => loadOrderFees(oid);
+  // 名称空着 / 是中文的费用：改成费用类型的英文名（同工程师 App）
+  if ($('#od-fee-names')) $('#od-fee-names').onclick = async () => {
+    if (!await ask(t('把这些费用的名称改成英文名，写入 D365？') + '\n\n' + wrongNames.map(f => `${f.type}  ${f.cur_name || t('（空）')} → ${f.std_name}`).join('\n'), t('写入 D365'))) return;
+    const res = await safe(() => api('fix_order_fee_names', oid));
+    if (res) { toast(t('已改 {{n}} 项费用的名称', {n: res.fixed.length})); loadOrderFees(oid); }
+  };
   // 改数量 / 单价 / 是否收费：变了才显示「保存」；确认后写回 D365，金额由 D365 重算
   const chargeChanged = tr => $('.fc', tr).checked !== ($('.fc', tr).dataset.old === '1');
   const changed = tr => ['.fq', '.fp'].some(c => Number($(c, tr).value) !== Number($(c, tr).dataset.old)) || chargeChanged(tr);

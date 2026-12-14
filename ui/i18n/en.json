@@ -1198,5 +1198,10 @@
   "{{name}} 在 D365 里没有自己负责的车，出行方式写成地面交通（Ground Transportation）": "{{name}} has no van of their own in D365; travel mode set to Ground Transportation",
   "这单出行方式是{{mode}}，不领车": "Travel mode for this order is {{mode}}; no van taken",
   "地面交通": "Ground Transportation",
-  "D365 登录账号没有权限读客户「{{name}}」的详情，按订单上的客户名和设备位置在 WorkPal 找 / 建客户（没有 SAP 编号）": "The D365 sign-in account has no permission to read customer \"{{name}}\"; finding / creating the WorkPal client from the customer name and equipment location on the order (no SAP number)"
+  "D365 登录账号没有权限读客户「{{name}}」的详情，按订单上的客户名和设备位置在 WorkPal 找 / 建客户（没有 SAP 编号）": "The D365 sign-in account has no permission to read customer \"{{name}}\"; finding / creating the WorkPal client from the customer name and equipment location on the order (no SAP number)",
+  "{{n}} 项费用的名称是空的或不是英文（D365 / 服务报告上显示不对）": "{{n}} fee(s) have an empty or non-English name (shown wrongly in D365 / on the service report)",
+  "名称改成英文": "Set English names",
+  "把这些费用的名称改成英文名，写入 D365？": "Change these fee names to the English names in D365?",
+  "已改 {{n}} 项费用的名称": "Renamed {{n}} fee(s)",
+  "（空）": "(empty)"
 }

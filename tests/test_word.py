@@ -77,6 +77,8 @@ class OtherFees(unittest.TestCase):
         self.assertEqual(body["mcs_otherfee@odata.bind"], "/mcs_otherfees(f1)")
         self.assertEqual((body["mcs_quantity"], body["mcs_name"]), (110, "Mileage fee"))
         self.assertNotIn("mcs_price", body, "单价由 D365 按价格表算")
+        # 名称同工程师 App：其他费用名称中 / 英三份都写费用类型的英文名（D365 列表和服务报告显示的是它）
+        self.assertEqual([body[k] for k in ("mcs_othername", "mcs_othername_1033", "mcs_othername_2052")], ["Mileage fee"] * 3)
 
     def test_fees_only_between_dispatch_and_onsite_completion(self):
         # 同 D365「其他费用」子表的新建按钮：已派工之后、现场完工及以前
@@ -117,6 +119,39 @@ class OtherFees(unittest.TestCase):
         for kw in ({"qty": 0}, {"price": -1}):
             with self.assertRaises(RuntimeError):
                 d.update_other_fee("so1", "of1", **kw)
+
+
+    def fees_d365(self, order_status=70):
+        rows = [{"mcs_serviceotherfeeid": "a", "_mcs_otherfee_value" + FV: "YSST", "mcs_name": "009010", "mcs_othername": "Travel fee",
+                 "mcs_othername_1033": "Travel fee", "mcs_othername_2052": "Travel fee", "mcs_otherfee": {"mcs_feename_1033": "Travel fee"}},
+                {"mcs_serviceotherfeeid": "b", "_mcs_otherfee_value" + FV: "YSS", "mcs_name": "009030",
+                 "mcs_otherfee": {"mcs_feename": "服务标准工时费", "mcs_feename_1033": "Service standard working hours fee"}},
+                {"mcs_serviceotherfeeid": "c", "_mcs_otherfee_value" + FV: "YSM", "mcs_name": "009040", "mcs_othername": "里程费",
+                 "mcs_othername_1033": "Mileage fee", "mcs_othername_2052": "里程费", "mcs_otherfee": {"mcs_feename": "里程费", "mcs_feename_1033": "Mileage fee"}}]
+        browser = mock.Mock()
+        browser.fetch_json.side_effect = lambda base, url, **kw: (
+            {"mcs_orderstatus": order_status, "mcs_ordernumber": "2611000001"} if "$select=mcs_ordernumber" in url
+            else {"value": rows} if "mcs_serviceotherfees?" in url else {})
+        return D365(browser, lambda: {"d365_url": "https://x.crm4.dynamics.com"}), browser
+
+    def test_fee_name_never_shows_line_number_and_flags_wrong_names(self):
+        d, _ = self.fees_d365()
+        fees = d.other_fees("so1")
+        self.assertEqual([(f["name_en"], f["name_wrong"]) for f in fees],
+                         [("Travel fee", False), ("Service standard working hours fee", True), ("Mileage fee", True)])
+        self.assertEqual(fees[1]["name_zh"], "Service standard working hours fee", "名称空着时显示费用类型的英文名，不显示行号 009030")
+
+    def test_fix_names_writes_english_name_to_all_three_fields(self):
+        d, browser = self.fees_d365()
+        self.assertEqual(d.fix_other_fee_names("so1"), ["YSS Service standard working hours fee", "YSM Mileage fee"])
+        patches = [(c.args[1].split("/v9.2/")[1], c.kwargs["body"]) for c in browser.fetch_json.call_args_list if c.kwargs.get("method") == "PATCH"]
+        self.assertEqual(patches, [
+            ("mcs_serviceotherfees(b)", dict.fromkeys(("mcs_othername", "mcs_othername_1033", "mcs_othername_2052"), "Service standard working hours fee")),
+            ("mcs_serviceotherfees(c)", dict.fromkeys(("mcs_othername", "mcs_othername_1033", "mcs_othername_2052"), "Mileage fee"))])
+        d, browser = self.fees_d365(110)  # 服务完工后同改数量一样不能改
+        with self.assertRaises(RuntimeError):
+            d.fix_other_fee_names("so1")
+        self.assertFalse(any(c.kwargs.get("method") == "PATCH" for c in browser.fetch_json.call_args_list))
 
 
 class Nodes(unittest.TestCase):

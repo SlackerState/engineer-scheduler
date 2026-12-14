@@ -327,14 +327,36 @@ class D365:
     def other_fees(self, rid: str) -> list[dict]:
         rows = self.get_all("mcs_serviceotherfees?$select=mcs_name,mcs_othername,mcs_othername_1033,mcs_othername_2052,"
                             "mcs_quantity,mcs_price,mcs_amount,mcs_ischarge,mcs_description,_mcs_otherfee_value"
+                            "&$expand=mcs_otherfee($select=mcs_feename,mcs_feename_1033)"
                             f"&$filter={quote(f'_mcs_serviceorder_value eq {rid} and statecode eq 0')}&$orderby=mcs_name")
-        # 英国的记录 mcs_name 就是费用的英文名（如 Mileage fee），其他费用名称（中 / 英）多半是空的
-        return [{"id": r["mcs_serviceotherfeeid"], "type": str(_fv(r, "_mcs_otherfee_value") or ""),
-                 "name_en": r.get("mcs_othername_1033") or r.get("mcs_othername") or r.get("mcs_name") or "",
-                 "name_zh": r.get("mcs_othername_2052") or r.get("mcs_othername") or r.get("mcs_name") or "",
+        # mcs_name 是 D365 自动编的行号（009010、009020…），费用名称在「其他费用名称」mcs_othername（中 / 英各一份）。
+        # 工程师 App 三份都写费用类型的英文名（如 Travel fee）；名称空着或是中文的（软件 v1.33 以前加的、D365 中文界面里加的）标出来，可以一键改成英文名
+        out = []
+        for r in rows:
+            t = r.get("mcs_otherfee") or {}
+            std = t.get("mcs_feename_1033") or t.get("mcs_feename") or ""
+            names = [r.get("mcs_othername"), r.get("mcs_othername_1033"), r.get("mcs_othername_2052")]
+            out.append({"id": r["mcs_serviceotherfeeid"], "type": str(_fv(r, "_mcs_otherfee_value") or ""),
+                 "name_en": r.get("mcs_othername_1033") or r.get("mcs_othername") or std,
+                 "name_zh": r.get("mcs_othername_2052") or r.get("mcs_othername") or std,
+                 "std_name": std, "name_wrong": bool(std) and any(n != std for n in names), "cur_name": r.get("mcs_othername") or "",
                  "qty": r.get("mcs_quantity") or 0, "price": r.get("mcs_price") or 0, "price_text": str(_fv(r, "mcs_price") or ""),
                  "amount": r.get("mcs_amount") or 0, "amount_text": str(_fv(r, "mcs_amount") or ""),
-                 "is_charge": bool(r.get("mcs_ischarge")), "description": r.get("mcs_description") or ""} for r in rows]
+                 "is_charge": bool(r.get("mcs_ischarge")), "description": r.get("mcs_description") or ""})
+        return out
+
+    def fix_other_fee_names(self, rid: str) -> list[str]:
+        """把这单名称空着 / 不是英文的其他费用改成费用类型的英文名（三份名称都写，同工程师 App）。能改的状态同改数量。"""
+        self._fees_editable(rid)
+        fixed = []
+        for f in self.other_fees(rid):
+            if f["name_wrong"]:
+                n = f["std_name"][:100]
+                self.browser.fetch_json(self.base, self._api(f"mcs_serviceotherfees({f['id']})"), method="PATCH",
+                                        body={"mcs_othername": n, "mcs_othername_1033": n, "mcs_othername_2052": n},
+                                        headers={"If-Match": "*"})
+                fixed.append(f"{f['type']} {n}")
+        return fixed
 
     def order_nodes(self, rid: str) -> dict:
         """工单各节点时间：D365 的状态变更记录（mcs_serviceorderstatuschangerecord，工程师 App / D365 每改一次状态记一条），
@@ -406,8 +428,11 @@ class D365:
         added, failed = [], []
         for it in items:
             fee = it["fee"]
+            # 名称同工程师 App：「其他费用名称」中 / 英三份都写费用类型的英文名；mcs_name 是行号，D365 会自己编
+            name = (fee.get("name_en") or fee.get("code") or "")[:100]
             body = {"mcs_serviceorder@odata.bind": f"/{ENTITY_SET}({rid})", "mcs_otherfee@odata.bind": f"/mcs_otherfees({fee['id']})",
-                    "mcs_quantity": it["qty"], "mcs_name": (fee.get("name_en") or fee.get("code") or "")[:100]}
+                    "mcs_quantity": it["qty"], "mcs_name": name,
+                    "mcs_othername": name, "mcs_othername_1033": name, "mcs_othername_2052": name}
             if (it.get("description") or "").strip():
                 body["mcs_description"] = it["description"].strip()[:100]
             try:
@@ -540,10 +565,7 @@ class D365:
             raise RuntimeError(tr('数量要大于 0'))
         if price is not None and price < 0:
             raise RuntimeError(tr('单价不能小于 0'))
-        o = self._order_live(rid)
-        st = o.get("mcs_orderstatus") or 0
-        if st == 15 or st > 100:
-            raise RuntimeError(tr('工单 {{no}} 当前状态为「{{s}}」，D365 不允许再改其他费用', no=o.get("mcs_ordernumber"), s=o.get("mcs_orderstatus" + FV)))
+        self._fees_editable(rid)
         body = {}
         if qty is not None:
             body["mcs_quantity"] = float(qty)
@@ -552,6 +574,12 @@ class D365:
         if is_charge is not None:
             body["mcs_ischarge"] = bool(is_charge)
         self.browser.fetch_json(self.base, self._api(f"mcs_serviceotherfees({fee_id})"), method="PATCH", body=body, headers={"If-Match": "*"})
+
+    def _fees_editable(self, rid: str):
+        o = self._order_live(rid)
+        st = o.get("mcs_orderstatus") or 0
+        if st == 15 or st > 100:
+            raise RuntimeError(tr('工单 {{no}} 当前状态为「{{s}}」，D365 不允许再改其他费用', no=o.get("mcs_ordernumber"), s=o.get("mcs_orderstatus" + FV)))
 
     def delete_part(self, part_id: str) -> str:
         """删掉还没申请（不在借料单上）、没核销、没消耗的服务配件。"""

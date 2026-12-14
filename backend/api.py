@@ -585,6 +585,12 @@ class Api:
                         None if is_charge is None else bool(is_charge))
         return self.order_fees(oid)
 
+    def fix_order_fee_names(self, oid):
+        """把这单名称空着 / 不是英文的其他费用改成费用类型的英文名（写回 D365）。"""
+        o = self._d365_order(oid)
+        fixed = self._d365_call(self._d365.fix_other_fee_names, o["d365_id"])
+        return {**self.order_fees(oid), "fixed": fixed}
+
     def order_nodes(self, oid):
         """工单各节点时间和按节点算的路途 / 现场小时数。D365 没登录时返回 need_login。"""
         o = self._d365_order(oid)
