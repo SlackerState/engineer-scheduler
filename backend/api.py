@@ -591,6 +591,14 @@ class Api:
         fixed = self._d365_call(self._d365.fix_other_fee_names, o["d365_id"])
         return {**self.order_fees(oid), "fixed": fixed}
 
+    def order_files(self, oid):
+        """这单 D365 附件页上的照片和文件（只读）。D365 没登录时返回 need_login。"""
+        o = self._d365_order(oid)
+        try:
+            return {"files": self._d365.order_files(o["d365_id"])}
+        except NeedLogin as e:
+            return {"need_login": True, "message": str(e)}
+
     def order_nodes(self, oid):
         """工单各节点时间和按节点算的路途 / 现场小时数。D365 没登录时返回 need_login。"""
         o = self._d365_order(oid)

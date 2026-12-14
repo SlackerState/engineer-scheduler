@@ -154,6 +154,25 @@ class OtherFees(unittest.TestCase):
         self.assertFalse(any(c.kwargs.get("method") == "PATCH" for c in browser.fetch_json.call_args_list))
 
 
+class OrderFiles(unittest.TestCase):
+    def test_reads_all_pages_and_marks_photos(self):
+        pages = {1: [{"ID": "b", "Name": "Whole machine far shot.JPG", "Type": "002", "UserName": "a@x.com",
+                      "CreateTime": "2026-05-18T08:11:02.5266667", "FileUrl": "https://blob/b?sig=1", "FileSize": "104 KB"}],
+                 2: [{"ID": "a", "Name": "report.pdf", "Type": "101", "CreateTime": "2026-05-18T08:10:00", "FileUrl": "https://blob/a?sig=1"}]}
+        browser = mock.Mock()
+        browser.fetch_json.side_effect = lambda base, url, method=None, body=None, **kw: {
+            "Result": json.dumps({"CurrentPage": body["Page"], "TotalCount": 2, "Results": pages.get(body["Page"], [])})}
+        d = D365(browser, lambda: {"d365_url": "https://x.crm4.dynamics.com"})
+        with mock.patch("backend.d365.to_local", side_effect=lambda ts: "local " + ts):
+            files = d.order_files("so1")
+        self.assertEqual([(f["id"], f["image"], f["time"]) for f in files],
+                         [("a", False, "local 2026-05-18T08:10:00Z"), ("b", True, "local 2026-05-18T08:11:02.5266667Z")],
+                         "按上传时间先后，照片按扩展名认，时间按 UTC 转本机时间")
+        self.assertEqual([c.kwargs["body"] for c in browser.fetch_json.call_args_list],
+                         [{"EntityID": "so1", "EntityName": "mcs_serviceorder", "Page": p} for p in (1, 2)])
+        self.assertTrue(all(c.kwargs["method"] == "POST" and c.args[1].endswith("/mcs_QueryUploadFile") for c in browser.fetch_json.call_args_list))
+
+
 class Nodes(unittest.TestCase):
     @staticmethod
     def ev(*pairs):

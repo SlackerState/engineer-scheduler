@@ -19,7 +19,6 @@
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -193,17 +192,8 @@ class InspectionOps(FieldOps):
         return [name for t, name in MILEAGE_FILES.items() if t not in have]
 
     def files(self, rid: str) -> list[dict]:
-        """单上已有的附件（同附件页的 mcs_QueryUploadFile，一页一页取）。"""
-        out, page = [], 1
-        while True:
-            res = self.d._action("mcs_QueryUploadFile", {"EntityID": rid, "EntityName": self.ENTITY, "Page": page})
-            if isinstance(res.get("Result"), str):
-                res = json.loads(res["Result"])
-            rows = res.get("Results") or []
-            out += rows
-            if not rows or len(out) >= (res.get("TotalCount") or 0):
-                return out
-            page += 1
+        """单上已有的附件（同附件页的 mcs_QueryUploadFile）。"""
+        return self.d.upload_files(rid, self.ENTITY)
 
     @staticmethod
     def _need_hours(o: dict, hours: float | None):

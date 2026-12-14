@@ -320,6 +320,34 @@ class D365:
             added.append({**part, "qty": it["qty"], "line": r.get("mcs_name") or ""})
         return {"added": added, "failed": failed}
 
+    # ---------- 附件（只读）：同工单「附件」页 ----------
+    def upload_files(self, rid: str, entity: str = "mcs_serviceorder") -> list[dict]:
+        """单上的附件，原样返回 D365 的行（同附件页的 mcs_QueryUploadFile，一页一页取）：
+        {ID, Name, Type 附件类型代码, UserName 上传人, CreateTime（UTC，不带 Z）, FileUrl, FileSize}。
+        FileUrl 是 Azure Blob 的只读临时地址（几个小时后过期），每次打开详情重新取。"""
+        out, page = [], 1
+        while True:
+            res = self._action("mcs_QueryUploadFile", {"EntityID": rid, "EntityName": entity, "Page": page})
+            if isinstance(res.get("Result"), str):
+                res = json.loads(res["Result"])
+            rows = res.get("Results") or []
+            out += rows
+            if not rows or len(out) >= (res.get("TotalCount") or 0) or page >= 50:
+                return out
+            page += 1
+
+    def order_files(self, rid: str) -> list[dict]:
+        """工单详情用的附件清单：照片（按扩展名判断）和其他文件，按上传时间先后（time 是本机时间）。"""
+        out = []
+        for f in sorted(self.upload_files(rid), key=lambda f: f.get("CreateTime") or ""):
+            name = f.get("Name") or ""
+            ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+            utc = f.get("CreateTime") or ""
+            out.append({"id": f.get("ID") or "", "name": name, "type": f.get("Type") or "", "user": f.get("UserName") or "",
+                        "time": to_local(utc if not utc or utc.endswith("Z") else utc + "Z"),  # D365 给的是 UTC，不带 Z
+                        "size": f.get("FileSize") or "", "url": f.get("FileUrl") or "", "image": ext in IMAGE_EXTS})
+        return out
+
     # ---------- 服务项目 → 其他费用（mcs_serviceotherfee：工时费、路途时间费、里程费、运输费等） ----------
     # 同 D365 工单「服务项目」标签页的「其他费用」子表：选费用类型、填数量，行号、单价、金额由 D365 插件
     # （ServiceOtherFeePreCreateOrUpdatePlugin）按价格表算。能加的状态同子表「新建」按钮（hidebuttonforservice.js 的
@@ -1204,6 +1232,8 @@ MATERIAL_SELECT = [
 WRITEOFF_SELECT = ["mcs_partswriteoffdocid", "_mcs_serviceorderid_value", "mcs_code", "mcs_type", "mcs_erpordercode",
                    "mcs_synchronizationstatus", "mcs_erpmessage", "_mcs_repairmaterialorderid_value", "createdon"]
 # 借料单变更单（BCG）：变更订单状态 10 创建 / 20 提交 / 30 已完成 / 40 已取消 / 50 已作废；mcs_scraporder 是 = 作废整张借料单
+IMAGE_EXTS = {"jpg", "jpeg", "png", "gif", "bmp", "webp", "heic"}  # 附件里当照片显示的扩展名
+
 CHANGE_SELECT = ["mcs_repairmaterialorderchangeid", "mcs_name", "_mcs_borroworder_value", "mcs_changeorderstatus", "mcs_approvalstatus",
                  "mcs_borrowchangereason", "mcs_scraporder", "mcs_synchronizationstatus", "createdon", "modifiedon", "_ownerid_value"]
 CHANGE_DETAIL_SELECT = ["_mcs_repairmaterialorderchange_value", "mcs_name", "mcs_changetype", "mcs_quantity", "mcs_currentquantity",

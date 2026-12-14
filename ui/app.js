@@ -399,6 +399,8 @@ async function openOrder(id) {
       `<div class="card act nodes"><div class="row"><b>${t('节点时间')}</b><span class="muted small">${t('工程师在 App / D365 里每改一次状态记一条')}</span>
         <button class="link" id="od-nodes-refresh" style="margin-left:auto">${ic('refresh', 'sm')} ${t('从 D365 刷新')}</button></div><div id="od-nodes"></div></div>` +
       `<div class="card act progress"><div class="row"><b>${t('处理进度')}</b><span class="muted small">${t('工程师在 D365 / App 里填写，随同步更新')}</span></div><div id="od-progress"><div class="muted small">${t('读取中…')}</div></div></div>` +
+      `<div class="card act files"><div class="row"><b>${t('附件照片')}</b><span class="muted small">${t('工程师在 App / D365 附件页上传的，点照片看大图')}</span>
+        <button class="link" id="od-files-refresh" style="margin-left:auto">${ic('refresh', 'sm')} ${t('从 D365 刷新')}</button></div><div id="od-files"></div></div>` +
       `<div class="card act parts"><b>${t('配件')}</b><div id="od-parts"></div></div>` +
       `<div class="card act fees"><b>${t('其他费用')}</b><div id="od-fees"></div></div>` +
       `<div class="card act faults"><b>${t('故障代码')}</b><div id="od-faults"></div></div>` : ''}
@@ -434,7 +436,7 @@ async function openOrder(id) {
   };
   S.curOrder = o;
   $('#od-form').addEventListener('input', () => { $('#od-form').dataset.dirty = '1'; });
-  if (fromD365) { loadOrderParts(o.id).then(() => autoRefreshOrder(o.id)); loadOrderNodes(o.id); loadOrderFees(o.id); loadOrderFaults(o.id); }
+  if (fromD365) { loadOrderParts(o.id).then(() => autoRefreshOrder(o.id)); loadOrderNodes(o.id); loadOrderFiles(o.id); loadOrderFees(o.id); loadOrderFaults(o.id); }
   const reopen = () => { refreshView(); openOrder(o.id); };
   if ($('#od-plan-save')) $('#od-plan-save').onclick = () => safe(async () => {
     const day = $('#od-plan-day').value;
@@ -1178,7 +1180,7 @@ document.addEventListener('error', e => {
 // 全屏看原图（Viewer.js）：滚轮缩放、拖动、旋转，左右键切换，Esc 关闭
 function viewPhotos(photos, index, no) {
   const list = document.createElement('div');
-  list.innerHTML = photos.map((p, i) => `<img src="${esc(p.thumb)}" data-full="${esc(p.full)}" alt="${esc(no)}  ${i + 1} / ${photos.length}">`).join('');
+  list.innerHTML = photos.map((p, i) => `<img src="${esc(p.thumb)}" data-full="${esc(p.full)}" alt="${esc(no)}  ${i + 1} / ${photos.length}${p.title ? '  ' + esc(p.title) : ''}">`).join('');
   const v = new Viewer(list, {
     url: 'data-full', zIndex: 80, title: [1, img => img.alt], navbar: photos.length > 1, hidden: () => v.destroy(),
     toolbar: {zoomIn: 1, zoomOut: 1, oneToOne: 1, reset: 1, prev: photos.length > 1, next: photos.length > 1, rotateLeft: 1, rotateRight: 1},
@@ -1933,6 +1935,43 @@ function addFeeDialog(oid) {
 // 同工程师 App：故障部位是 SIS 整机结构上的一条路径（最多 4 级），再选故障模式、归属、处理方式，填补充描述（英文）。
 // 维修代码由 D365 按处理方式自动匹配。能加的条件同 D365：「是否存在故障」不是否，派工之后、现场完工及以前
 const nodeName = n => (LANG === 'en' ? n.name_en || n.name_zh : n.name_zh || n.name_en) || n.code;
+
+// 工单附件（D365 附件页，只读）：照片按附件类型分组显示缩略图，点开用大图查看器；其他文件点名字用浏览器打开
+// 类型代码和名字同 D365 语言包 mcs_serviceorder_filetype_*，按 D365 附件页的顺序
+const FILE_TYPES = [['001', '铭牌号'], ['002', '整机远照'], ['003', '工时小时照'], ['004', '故障近照'], ['005', '故障远照'],
+  ['006', '换件新旧对比照'], ['007', '出发前里程照'], ['008', '到达后里程照'], ['009', '服务工作单照'], ['010', '拆机设备完工照'],
+  ['011', '其他照片'], ['012', '随机附件'], ['013', '与客户合影'], ['014', '收货确认'], ['015', 'OA 报告'], ['016', '客户留言'],
+  ['017', '人机合影'], ['101', '电子工单'], ['100', '完工佐证'], ['098', '设备运转时长'], ['099', '免费更换证明单'],
+  ['114', 'FIR'], ['115', 'TSI'], ['116', '来料检验报告'], ['117', '开机报告'], ['118', 'Service Ticket'], ['000', '未分类']];
+const fileTypeName = code => { const f = FILE_TYPES.find(x => x[0] === code); return f ? t(f[1]) : code || t('未分类'); };
+async function loadOrderFiles(oid) {
+  const box = $('#od-files'); if (!box) return;
+  box.innerHTML = `<div class="muted small">${t('正在从 D365 读取…')}</div>`;
+  $('#od-files-refresh').onclick = () => loadOrderFiles(oid);
+  const r = await api('order_files', oid).catch(e => ({error: e.message}));
+  if (!box.isConnected || (S.curOrder || {}).id !== oid) return;
+  if (r.error || r.need_login) { box.innerHTML = `<div class="muted small">${esc(r.error || r.message)}</div>`; return; }
+  const photos = r.files.filter(f => f.image && f.url), docs = r.files.filter(f => !f.image && f.url);
+  if (!photos.length && !docs.length) { box.innerHTML = `<div class="muted small">${t('这单还没有附件')}</div>`; return; }
+  const codes = FILE_TYPES.map(x => x[0]);
+  const rank = c => { const i = codes.indexOf(c); return i < 0 ? codes.length - 1 : i; };
+  const groups = [...new Set(photos.map(f => f.type))].sort((a, b) => rank(a) - rank(b));
+  const list = groups.flatMap(g => photos.filter(f => f.type === g));  // 查看器按分组后的顺序翻页，和缩略图一致
+  const label = f => `${fileTypeName(f.type)} · ${f.time}${f.user ? ' · ' + f.user.replace(/@.*/, '') : ''}`;
+  const thumbs = g => list.map((f, i) => f.type === g ? `<img src="${esc(f.url)}" data-i="${i}" loading="lazy" alt="" title="${esc(label(f))}">` : '').join('');
+  box.innerHTML = `<div class="muted small">${t('{{n}} 张照片', {n: photos.length})}${docs.length ? ' · ' + t('{{n}} 个文件', {n: docs.length}) : ''}</div>
+    <div class="file-groups">${groups.map(g => `<div class="file-group"><span class="lbl small">${esc(fileTypeName(g))}</span><div class="ph-thumbs">${thumbs(g)}</div></div>`).join('')}</div>
+    ${docs.length ? `<div class="file-group file-docs"><span class="lbl small">${t('其他文件')}</span><div>${docs.map((f, i) =>
+      `<div class="small"><button class="link" data-doc="${i}">${ic('file-type-doc', 'sm')} ${esc(f.name)}</button>
+        <span class="muted">${esc(fileTypeName(f.type))} · ${esc(f.size)} · ${esc(f.time)}</span></div>`).join('')}</div></div>` : ''}`;
+  box.onclick = e => {
+    const img = e.target.closest('img[data-i]');
+    if (img) { viewPhotos(list.map(f => ({thumb: f.url, full: f.url, title: label(f)})), +img.dataset.i, (S.curOrder || {}).service_order_no || ''); return; }
+    const doc = e.target.closest('[data-doc]');
+    if (doc) api('open_url', docs[+doc.dataset.doc].url);
+  };
+  $$('img', box).forEach(img => { img.onerror = () => { img.classList.add('broken'); img.title = t('照片打不开（链接可能已过期，点「从 D365 刷新」）'); }; });
+}
 
 async function loadOrderFaults(oid) {
   const box = $('#od-faults'); if (!box) return;

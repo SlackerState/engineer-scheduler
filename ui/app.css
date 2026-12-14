@@ -357,6 +357,14 @@ td.st-blank { color: var(--muted); }
 .ph-thumbs { display: flex; gap: 8px; flex-wrap: wrap; }
 .ph-thumbs img { width: 72px; height: 72px; object-fit: cover; border: 2px solid var(--line); border-radius: var(--r); cursor: pointer; background: var(--surface-2); }
 .ph-thumbs img.on { border-color: var(--accent); }
+/* 工单详情的附件照片：每种附件类型一组（类型名在上、缩略图在下），各组并排自动换行 */
+.file-groups { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-top: 6px; }
+.file-group .lbl { display: block; width: auto; margin-bottom: 4px; }
+.file-docs { margin-top: 8px; }
+.files .ph-thumbs { gap: 6px; }
+.files .ph-thumbs img { width: 64px; height: 64px; border-width: 1px; }
+.files .ph-thumbs img:hover { border-color: var(--accent); }
+.ph-thumbs img.broken { opacity: .35; cursor: default; }
 
 /* ---------- iWMS 库存 / SIS 替代件 ---------- */
 .stock-wh { padding: 8px 0; border-bottom: 1px dashed var(--line); }
