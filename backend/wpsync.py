@@ -1,7 +1,8 @@
 """WorkPal 同步：工程师只用 WorkPal，D365 由软件跟着写。
 
 D365 → WorkPal：派给试点工程师的新单（服务订单和检验单 PDI / 交机等，启用同步之后派工的），在 WorkPal 里建好工单（Client Reference = D365 订单号）
-  并指派给这位工程师；D365 里改派、取消了，WorkPal 里跟着取消指派。
+  并指派给这位工程师；D365 里改派了，WorkPal 里跟着取消指派；取消了（包括完工以后才取消的），
+  WorkPal 里把工单删掉，工程师已经在上面干过活的不删、只取消指派。
 WorkPal → D365：读每单的操作记录（action-log），工程师的接收、开始 / 停止出发、开始作业、暂停、加备注、完成，
   按 D365 表单按钮的做法推进状态（服务订单见 fieldops.py，检验单见 inspectionops.py，两者接口相同、状态码不同），
   再把节点时间改成实际时间、操作人改成工程师。
@@ -144,6 +145,16 @@ def trip_miles(readings: list[float]) -> tuple[float, float]:
 
 
 STATUS_ACTIONS = (A_RECEIVED, A_TRAVEL_START, A_TRAVEL_RESUME, A_TRAVEL_STOP, A_STARTED, A_PAUSED)
+WORK_ACTIONS = (A_TRAVEL_START, A_TRAVEL_RESUME, A_TRAVEL_STOP, A_STARTED, 73, A_PAUSED, A_COMPLETED, A_FORM, A_FILE, 59)  # 73 恢复作业、59 签名
+
+
+def has_work(log: list[dict], wp_user_id: str) -> bool:
+    """这张 WorkPal 工单上有没有干过活的记录（出行、作业、表单、照片、签名；工程师自己写的备注也算）。
+    删工单不能恢复，有这些记录的不自动删。"""
+    return any(int(a.get("action_id") or 0) in WORK_ACTIONS
+               or (int(a.get("action_id") or 0) in (A_NOTE, A_NOTE_EDIT) and a.get("meta_user") == wp_user_id) for a in log)
+
+
 PAUSE_SETTLE_SEC = 300  # 暂停后这么久内就完成了：是 App 点完成时自动停计时，不是真的暂停维修
 
 
@@ -451,6 +462,7 @@ class WpSync:
                 raise
             except Exception as e:  # noqa: BLE001
                 self.log("error", link["order_no"], tr('同步 WorkPal 操作记录失败：{{e}}', e=e), kind="system")
+        self._cancelled_later()
         for link in self.db.q("SELECT l.* FROM wp_links l JOIN wp_vehicle v ON v.d365_id = l.d365_id WHERE l.state='done' "
                               "AND v.apply_id != '' AND v.returned_at = '' AND v.tries < ?", (MAX_RETRIES,)):
             try:
@@ -526,6 +538,41 @@ class WpSync:
                    job["object_id"], ref, eng["wp_user"]["id"], status, ops.status_name(o), ops.KIND))
         self.log("ok", no, tr('已在 WorkPal 建单 {{ref}} 并指派给 {{name}}', ref=ref or job["object_id"], name=eng["name"]), kind="order")
         return 1
+
+    def _cancelled_later(self):
+        """完工以后（或出错暂停时）才在 D365 取消的单：这些单平时不再逐单检查，每轮一次查出来，同样在 WorkPal 里撤掉。"""
+        links = self.db.q("SELECT * FROM wp_links WHERE state IN ('done', 'error') AND updated_at >= datetime('now', 'localtime', '-90 days')")
+        for ops, kind in ((self.ops, "so"), (self.co_ops, "co")):
+            mine = {x["d365_id"]: x for x in links if (x.get("kind") or "so") == kind}
+            if not mine:
+                continue
+            try:
+                for rid in ops.cancelled_ids(list(mine)):
+                    self._cancel(mine[rid], ops)
+            except NeedLogin:
+                raise
+            except Exception as e:  # noqa: BLE001 - 下一轮再查
+                self.log("error", "", tr('检查已完工的单有没有在 D365 取消失败：{{e}}', e=e), kind="system")
+
+    def _cancel(self, link: dict, ops, name: str = "已取消"):
+        """D365 取消了这单：WorkPal 里没干过活的工单直接删掉；干过活的（有工时、照片、表单）只取消指派，留给办公室处理。"""
+        rid, no, ref = link["d365_id"], link["order_no"], link["wp_job_ref"]
+        log = self.wp.action_log(link["wp_job_id"])
+        if has_work(log, link["wp_user_id"]):
+            self._unassign(link)
+            self.log("warn", no, tr('D365 已取消这单。{{ref}} 上已经有工程师的工作记录，没有删，只在 WorkPal 取消了指派；不要了请在 WorkPal 里删除', ref=ref), kind="order")
+        else:
+            try:
+                if not log:  # 正常的工单至少有建单记录；没读到就不知道有没有干过活，不能删
+                    raise RuntimeError(tr('没读到工单的操作记录'))
+                self.wp.delete_job(link["wp_job_id"])
+                self.log("ok", no, tr('D365 已取消这单，WorkPal 工单 {{ref}} 已删除', ref=ref), kind="order")
+            except NeedLogin:
+                raise
+            except Exception as e:  # noqa: BLE001 - 删不掉就退回到取消指派
+                self._unassign(link)
+                self.log("warn", no, tr('D365 已取消这单，WorkPal 工单 {{ref}} 没删成（{{e}}），已改成取消指派，请在 WorkPal 里删除', ref=ref, e=e), kind="order")
+        self._set_link(rid, state="cancelled", d365_status=ops.CANCELLED, d365_status_name=name)
 
     def _unassign(self, link: dict):
         try:
@@ -637,9 +684,7 @@ class WpSync:
         o = ops.order(rid)
         cur = int(o.get("mcs_orderstatus") or 0)
         if cur == ops.CANCELLED:
-            self._unassign(link)
-            self._set_link(rid, state="cancelled", d365_status=cur, d365_status_name=ops.status_name(o))
-            self.log("warn", no, tr('D365 已取消这单，已在 WorkPal 取消指派 {{ref}}（工单请在 WorkPal 里删除或关闭）', ref=link["wp_job_ref"]), kind="order")
+            self._cancel(link, ops, ops.status_name(o))
             return 0
         if o.get("_mcs_engineer_value") and o["_mcs_engineer_value"] != link["personnel_id"]:
             self._unassign(link)
@@ -899,6 +944,11 @@ class WpSync:
                 if o.get("_mcs_servicevehicleid_value") or self.ops.vehicle_applies(rid):
                     self._vehicle_set(rid, skip="app")
                     self.log("info", no, tr('这单已经在 App / D365 里领过车，不再自动领车、还车'), kind="van")
+                    return 0
+                if cur >= F.ONSITE_DONE and not o.get("mcs_setofftime"):
+                    # 没出发就直接完工（如办公室异常完工）：没用过车，不补领车、还车
+                    self._vehicle_set(rid, skip="no-departure")
+                    self.log("info", no, tr('这单没有出发记录就完工了，不领车'), kind="van")
                     return 0
                 if int(o.get("mcs_travelmode") or F.TRAVEL_SELF_DRIVE) != F.TRAVEL_SELF_DRIVE:
                     self._vehicle_set(rid, skip="not-driving")

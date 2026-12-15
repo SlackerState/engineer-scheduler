@@ -955,7 +955,12 @@
   "离开仓库": "Left warehouse",
   "逾期暂停服务": "Overdue service suspension",
   "逾期让步申请": "Overdue concession application",
-  "D365 已取消这单，已在 WorkPal 取消指派 {{ref}}（工单请在 WorkPal 里删除或关闭）": "Cancelled in D365; unassigned WorkPal job {{ref}} (delete or close the job in WorkPal)",
+  "D365 已取消这单，WorkPal 工单 {{ref}} 已删除": "Cancelled in D365; WorkPal job {{ref}} deleted",
+  "D365 已取消这单。{{ref}} 上已经有工程师的工作记录，没有删，只在 WorkPal 取消了指派；不要了请在 WorkPal 里删除": "Cancelled in D365. {{ref}} already has the engineer's work on it, so it was only unassigned in WorkPal, not deleted; delete it in WorkPal if it is not needed",
+  "D365 已取消这单，WorkPal 工单 {{ref}} 没删成（{{e}}），已改成取消指派，请在 WorkPal 里删除": "Cancelled in D365; WorkPal job {{ref}} could not be deleted ({{e}}), so it was unassigned instead. Please delete it in WorkPal",
+  "检查已完工的单有没有在 D365 取消失败：{{e}}": "Could not check whether finished orders were cancelled in D365: {{e}}",
+  "这单没有出发记录就完工了，不领车": "Completed without a departure, so no van was booked",
+  "WorkPal 没有删掉这张工单": "WorkPal did not delete the job",
   "D365 改派给 {{name}}，WorkPal 已跟着改派": "Reassigned to {{name}} in D365; WorkPal reassigned too",
   "D365 改派给了不在试点里的工程师，已在 WorkPal 取消指派，这单不再同步": "Reassigned in D365 to an engineer outside the pilot; unassigned in WorkPal, no longer synced",
   "WorkPal 取消指派失败：{{e}}": "WorkPal unassign failed: {{e}}",
@@ -1234,5 +1239,6 @@
   "免费更换证明单": "Free replacement certificate",
   "来料检验报告": "Incoming inspection report",
   "开机报告": "Start-up report",
-  "未分类": "Unclassified"
+  "未分类": "Unclassified",
+  "没读到工单的操作记录": "could not read the job's action log"
 }

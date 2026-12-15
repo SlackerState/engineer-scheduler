@@ -13,6 +13,7 @@
     post               写入：params=[{"url": "/jobs", "params": "k=v///k=v"}]（值先 encodeURIComponent，整串再 encodeURI）
                        /jobs 建单 · /jobs/{id}/assign 指派（ou=USR-…）· /jobs/{id}/unassign 取消指派
                        /contract-groups/{组}/clients/{客户}/sites 建现场
+    batch_delete       删工单（POST，同 pages/jobs/job-batch-delete：job_id、timestamp、stop_recurrence、deletePo），网页上没有恢复
   {app-网页}/jobs/{id}              工单详情（job.completion_timestamp 不是 0 = 已完成）
   {app-网页}/notes/{id}             一条备注（note 是内容）
   post /notes                      加备注（note、type、note_timestamp、note_type_id、parent_id = JOB-…，同 pages/note-edit）
@@ -369,6 +370,20 @@ class WorkPal:
 
     def unassign(self, job_id: str, user_id: str):
         return self.post(f"/jobs/{job_id}/unassign", {"ou": user_id, "change_single_occurrence": 0})
+
+    def delete_job(self, job_id: str):
+        """删掉一张工单（同网页工单列表的 Batch Delete，不能恢复），再查一次确认真的没了；没删掉报错。"""
+        qs = urllib.parse.urlencode({"r": "batch_delete", "job_id": job_id, "timestamp": int(time.time() * 1000),
+                                     "stop_recurrence": 0, "deletePo": 0})
+        self._call("POST", f"{self.web}/ajax/serve.php?{qs}", data="")
+        try:
+            job = (self.job(job_id) or {}).get("job") or {}
+        except RuntimeError as e:
+            if "404" in str(e):  # 删掉的工单查不到（网页也是按 404 提示「Job has since been deleted」）
+                return
+            raise
+        if job and not job.get("delete_id"):
+            raise RuntimeError(tr('WorkPal 没有删掉这张工单'))
 
 
 def utc(ts) -> datetime | None:

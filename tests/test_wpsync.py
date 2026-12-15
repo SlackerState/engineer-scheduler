@@ -145,7 +145,13 @@ class FakeWp:
     def note(self, nid): return {"note": self.texts.get(nid, "Hours 1234.5")}
     def document(self, doc_id): return {"title": "Charger serial", "classification": "Photo", "content_type": {"extension": ".jpg"}}
     def download(self, doc_id): return b"JPEG" + doc_id.encode()
-    def unassign(self, *a): pass
+    def unassign(self, *a): self.removed = [*self.removed, ("unassign", *a)]
+    def delete_job(self, job_id):
+        if self.delete_error:
+            raise RuntimeError(self.delete_error)
+        self.removed = [*self.removed, ("delete", job_id)]
+    removed: list = []
+    delete_error = ""
     reports: dict = {}  # SANY Service Report：{CHK-…: 填的值}
 
     def form(self, chk): return {"form_id": "FRM-R", "title": "SANY Service Report", "data": self.reports.get(chk, {})}
@@ -322,6 +328,88 @@ class Pull(unittest.TestCase):
         self.assertEqual([c for c in self.ops.calls if c[0] == "progress"],
                          [("progress", "[WorkPal] Van Mileage: Hours 1234.5"), ("progress", "[WorkPal] Van Mileage (edited): Hours 1234.5")])
         self.assertEqual(self.link()["hours"], 1234.5)
+
+    def test_cancelled_in_d365_deletes_untouched_workpal_job(self):
+        self.ops.status = F.CANCELLED
+        # 接收、办公室的备注和配件不算干过活
+        wp = self.sync.wp = FakeWp([act(1, 55, OFFICE_WP), act(2, 23, OFFICE_WP), act(3, 69), act(4, 27, OFFICE_WP), act(5, 47, OFFICE_WP)])
+        self.sync._pull(self.link())
+        self.assertEqual(wp.removed, [("delete", "JOB-1")])
+        self.assertEqual(self.link()["state"], "cancelled")
+        self.assertEqual(self.ops.calls, [])
+
+    def test_cancelled_job_with_engineer_work_is_kept_and_unassigned(self):
+        self.ops.status = F.CANCELLED
+        for work in (act(4, 74), act(4, 72), act(4, 3), act(4, 8, OFFICE_WP), act(4, 59), act(4, 27)):
+            self.sync._set_link("R1", state="open")
+            wp = self.sync.wp = FakeWp([act(3, 69), work])
+            self.sync._pull(self.link())
+            self.assertEqual(wp.removed, [("unassign", "JOB-1", ENG_WP)], work)
+            self.assertEqual(self.link()["state"], "cancelled")
+
+    def test_delete_failure_falls_back_to_unassign(self):
+        self.ops.status = F.CANCELLED
+        wp = self.sync.wp = FakeWp([act(3, 69)])
+        wp.delete_error = "boom"
+        self.sync._pull(self.link())
+        self.assertEqual(wp.removed, [("unassign", "JOB-1", ENG_WP)])
+        self.assertIn("boom", self.sync.logs()[0]["msg"])
+
+    def test_never_deletes_when_action_log_is_empty(self):
+        self.ops.status = F.CANCELLED
+        wp = self.sync.wp = FakeWp([])
+        self.sync._pull(self.link())
+        self.assertEqual(wp.removed, [("unassign", "JOB-1", ENG_WP)])
+
+    def test_cancelled_after_completion_is_caught(self):
+        self.sync.co_ops = FakeCoOps()
+        wp = self.sync.wp = FakeWp([act(3, 69)])
+        self.sync._set_link("R1", state="done")
+        self.db.x("INSERT INTO wp_links(d365_id, order_no, wp_job_id, wp_user_id, state, updated_at)"
+                  " VALUES('R2', '2', 'JOB-2', ?, 'done', datetime('now', 'localtime'))", (ENG_WP,))
+        self.db.x("INSERT INTO wp_links(d365_id, order_no, wp_job_id, wp_user_id, state, kind, updated_at)"
+                  " VALUES('C1', '3', 'JOB-3', ?, 'done', 'co', datetime('now', 'localtime'))", (ENG_WP,))
+        asked = {}
+        self.ops.cancelled_ids = lambda ids: asked.setdefault("so", sorted(ids)) and {"R1"}
+        self.sync.co_ops.cancelled_ids = lambda ids: asked.setdefault("co", sorted(ids)) and set()
+        self.sync._cancelled_later()
+        self.assertEqual(asked, {"so": ["R1", "R2"], "co": ["C1"]})
+        self.assertEqual(wp.removed, [("delete", "JOB-1")])
+        self.assertEqual([r["state"] for r in self.db.q("SELECT state FROM wp_links ORDER BY d365_id")], ["done", "cancelled", "done"])
+
+    def test_cancelled_ids_query(self):
+        from urllib.parse import unquote
+        urls = []
+        ops = F.FieldOps(types.SimpleNamespace(get_all=lambda u: urls.append(unquote(u)) or [{"mcs_serviceorderid": "A"}]))
+        self.assertEqual(ops.cancelled_ids(["A", "B"]), {"A"})
+        self.assertIn("mcs_orderstatus eq 15 and (mcs_serviceorderid eq A or mcs_serviceorderid eq B)", urls[0])
+        co = I.InspectionOps(types.SimpleNamespace(get_all=lambda u: urls.append(unquote(u)) or []))
+        self.assertEqual(co.cancelled_ids(["C"]), set())
+        self.assertIn("mcs_status eq 100 and (mcs_consultationorderid eq C)", urls[1])
+
+    def test_delete_job_checks_it_is_really_gone(self):
+        from backend.workpal import WorkPal
+        wp = WorkPal(None, lambda: {}, None)
+        calls = []
+        wp._call = lambda m, url, **kw: calls.append((m, url)) or {}
+        wp.job = lambda jid: {"job": {"object_id": jid, "delete_id": ""}}
+        with self.assertRaises(RuntimeError):
+            wp.delete_job("JOB-1")
+        self.assertEqual(calls[0][0], "POST")
+        self.assertIn("r=batch_delete&job_id=JOB-1&", calls[0][1])
+
+        def gone(jid): raise RuntimeError("WorkPal 返回错误 404：Not Found")
+        wp.job = gone
+        wp.delete_job("JOB-1")
+
+    def test_no_van_when_completed_without_departure(self):
+        self.db.save_settings({"wp_vehicle": True})
+        self.ops.vehicle = {"mcs_servicevehicleid": "V1", "mcs_name": "GJ71 RYR", "mcs_status": 10}
+        order = {**self.ops.order("R1"), "mcs_orderstatus": 105, "mcs_setofftime": None}  # 办公室异常完工
+        self.assertEqual(self.sync._vehicle(self.link(), order), 0)
+        self.assertEqual(self.sync._vehicle(self.link(), order), 0)
+        self.assertEqual(self.ops.calls, [])
+        self.assertEqual(self.sync._vehicle_row("R1")["skip"], "no-departure")
 
     def test_van_taken_on_departure_and_returned_on_completion(self):
         from backend.wpsync import trip_miles

@@ -128,6 +128,17 @@ class FieldOps:
     def order(self, rid: str) -> dict:
         return self._get(f"{ENTITY_SET}({rid})?$select={ORDER_SELECT}")
 
+    def cancelled_ids(self, rids: list[str]) -> set[str]:
+        """这些服务订单里，D365 现在是「已取消」的。"""
+        return self._cancelled(rids, ENTITY_SET, "mcs_serviceorderid", "mcs_orderstatus")
+
+    def _cancelled(self, rids: list[str], entity_set: str, key: str, field: str) -> set[str]:
+        out: set[str] = set()
+        for i in range(0, len(rids), 40):
+            who = " or ".join(f"{key} eq {r}" for r in rids[i:i + 40])
+            out |= {r[key] for r in self.d.get_all(f"{entity_set}?$select={key}&$filter={quote(f'{field} eq {self.CANCELLED} and ({who})')}")}
+        return out
+
     def find(self, order_no: str) -> dict | None:
         """按订单号找服务订单（手动关联用），没有返回 None。"""
         flt = "mcs_ordernumber eq '{}'".format(order_no.replace("'", "''"))

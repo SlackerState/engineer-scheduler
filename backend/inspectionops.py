@@ -104,6 +104,9 @@ class InspectionOps(FieldOps):
     def order(self, rid: str) -> dict:
         return normalize(self._get(f"{CO_SET}({rid})?$select={SELECT}"))
 
+    def cancelled_ids(self, rids: list[str]) -> set[str]:
+        return self._cancelled(rids, CO_SET, "mcs_consultationorderid", "mcs_status")
+
     def find(self, order_no: str) -> dict | None:
         """按单号找检验单（手动关联用），没有返回 None。"""
         flt = "mcs_name eq '{}'".format(order_no.replace("'", "''"))
