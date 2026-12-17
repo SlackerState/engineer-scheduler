@@ -1240,5 +1240,7 @@
   "来料检验报告": "Incoming inspection report",
   "开机报告": "Start-up report",
   "未分类": "Unclassified",
-  "没读到工单的操作记录": "could not read the job's action log"
+  "没读到工单的操作记录": "could not read the job's action log",
+  "WorkPal Task 写入 D365 失败：{{e}}": "Failed to write WorkPal task to D365: {{e}}",
+  "{{name}} 的 Task「{{title}}」已写入 D365 {{where}}": "Task \"{{title}}\" from {{name}} added to D365 {{where}}"
 }

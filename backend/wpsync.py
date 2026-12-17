@@ -76,6 +76,12 @@ CREATE TABLE IF NOT EXISTS wp_part_lines (
     used REAL,                       -- 写进 D365 的消耗数量（完工时写；空 = 还没写）
     at TEXT DEFAULT (datetime('now', 'localtime'))
 );
+CREATE TABLE IF NOT EXISTS wp_tasks (
+    task_id TEXT PRIMARY KEY,        -- WorkPal 的 TSK-…
+    d365_id TEXT NOT NULL,
+    text TEXT DEFAULT '',            -- 上次写进 D365 处理进度的内容（改了才再写）
+    at TEXT DEFAULT (datetime('now', 'localtime'))
+);
 CREATE TABLE IF NOT EXISTS wp_part_notes (
     d365_id TEXT PRIMARY KEY,        -- 上次写进 WorkPal 的配件 / 借料进度（变了才再写）
     text TEXT DEFAULT '',
@@ -149,10 +155,11 @@ WORK_ACTIONS = (A_TRAVEL_START, A_TRAVEL_RESUME, A_TRAVEL_STOP, A_STARTED, 73, A
 
 
 def has_work(log: list[dict], wp_user_id: str) -> bool:
-    """这张 WorkPal 工单上有没有干过活的记录（出行、作业、表单、照片、签名；工程师自己写的备注也算）。
+    """这张 WorkPal 工单上有没有干过活的记录（出行、作业、表单、照片、签名；工程师自己写的备注、Task 也算）。
     删工单不能恢复，有这些记录的不自动删。"""
     return any(int(a.get("action_id") or 0) in WORK_ACTIONS
-               or (int(a.get("action_id") or 0) in (A_NOTE, A_NOTE_EDIT) and a.get("meta_user") == wp_user_id) for a in log)
+               or (a.get("meta_user") == wp_user_id and (int(a.get("action_id") or 0) in (A_NOTE, A_NOTE_EDIT)
+                                                         or str(a.get("related_id") or "").startswith("TSK-"))) for a in log)
 
 
 PAUSE_SETTLE_SEC = 300  # 暂停后这么久内就完成了：是 App 点完成时自动停计时，不是真的暂停维修
@@ -709,7 +716,8 @@ class WpSync:
                 return self._fail(link, tr('自动接单写入 D365 失败：{{e}}', e=e))
             cur, steps = ops.ACCEPTED, 1
             self._set_link(rid, d365_status=cur, retries=0, error="")
-        actions = [a for a in self.wp.action_log(link["wp_job_id"]) if int(a.get("id") or 0) > link["last_action_id"]]
+        log = self.wp.action_log(link["wp_job_id"])
+        actions = [a for a in log if int(a.get("id") or 0) > link["last_action_id"]]
         now = datetime.now(timezone.utc)
         for i, a in enumerate(actions):
             aid = int(a["id"])
@@ -740,6 +748,12 @@ class WpSync:
             self._set_link(rid, last_action_id=aid, retries=0, error="", state="open", d365_status=cur)
             link["last_action_id"] = aid
         detail = self.wp.job(link["wp_job_id"]) or {}
+        try:
+            steps += self._sync_tasks(link, detail, log)
+        except NeedLogin:
+            raise
+        except Exception as e:  # noqa: BLE001 - 下次再试
+            return steps + self._fail(link, tr('WorkPal Task 写入 D365 失败：{{e}}', e=e))
         # 配件：D365 的配件列到 WorkPal 工单 Parts，工程师填实际用量（Quantity）。检验单没有配件
         d_parts, borrows = self._sync_parts(link, detail) if ops.HAS_PARTS else (None, None)
         # WorkPal 里工程师点了完成 → D365 现场完工
@@ -871,6 +885,28 @@ class WpSync:
                 self.log("ok", no, tr('{{name}} 的备注「{{title}}」已写入 D365 {{where}}', name=link["engineer"], title=title or text[:20], where=where), kind="note")
                 return 1, cur
         return n, cur
+
+    def _sync_tasks(self, link: dict, detail: dict, log: list[dict]) -> int:
+        """工程师写在 WorkPal 工单 Tasks 里的维修内容 → D365 处理进度。按内容比对：添加、完成各有一条操作记录，只写一次；改过再写一条。
+        办公室加的 Task 等工程师点了完成才写。"""
+        rid, eng, n = link["d365_id"], link["wp_user_id"], 0
+        ops = self._ops(link)
+        for t in detail.get("tasks") or []:
+            tid, text = t.get("object_id") or "", (t.get("task_description") or "").strip()
+            if not tid or not text or t.get("delete_id") or eng not in (t.get("completed_by"), t.get("meta_user")):
+                continue
+            old = self.db.one("SELECT text FROM wp_tasks WHERE task_id=?", (tid,))
+            if old and old["text"] == text:
+                continue
+            times = [a.get("timestamp") for a in log if a.get("related_id") == tid and a.get("meta_user") == eng]
+            when = (utc(times[-1]) if times else None) or datetime.now(timezone.utc)
+            title = "Task (edited)" if old else "Task"
+            ops.add_progress(rid, f"[WorkPal] {title}: {text}", when, order_no=link["order_no"])
+            self.db.x("INSERT OR REPLACE INTO wp_tasks(task_id, d365_id, text) VALUES(?,?,?)", (tid, rid, text))
+            self.log("ok", link["order_no"], tr('{{name}} 的 Task「{{title}}」已写入 D365 {{where}}', name=link["engineer"], title=text[:40],
+                                                where=tr('检验单备注') if ops.KIND == "co" else tr('处理进度')), kind="note")
+            n += 1
+        return n
 
     def _report(self, link: dict, chk_id: str, done: bool):
         """工程师提交了 SANY Service Report：小时数、出发 / 完工里程记下来，现场完工、还车时比备注优先用。"""

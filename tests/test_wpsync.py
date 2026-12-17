@@ -132,7 +132,8 @@ class FakeWp:
         self.log, self.done_ts, self.part_rows, self.notes = log, done_ts, list(parts), []
 
     def action_log(self, job_id): return self.log
-    def job(self, job_id): return {"job": {"completion_timestamp": self.done_ts}, "parts": self.part_rows}
+    def job(self, job_id): return {"job": {"completion_timestamp": self.done_ts}, "parts": self.part_rows, "tasks": self.tasks}
+    tasks: list = []
     def parts(self, job_id, job=None): return [p for p in (job or self.job(job_id))["parts"] if not p.get("delete_id")]
     def add_note(self, job_id, text): self.notes.append(text)
     def add_part(self, job_id, code, description, required, used=0):
@@ -329,6 +330,47 @@ class Pull(unittest.TestCase):
                          [("progress", "[WorkPal] Van Mileage: Hours 1234.5"), ("progress", "[WorkPal] Van Mileage (edited): Hours 1234.5")])
         self.assertEqual(self.link()["hours"], 1234.5)
 
+    def task(self, tid="TSK-1", text="Replaced ignition switch", by=ENG_WP, user=ENG_WP, **kw):
+        return {"object_id": tid, "task_description": text, "completed_by": by, "meta_user": user, "delete_id": "", **kw}
+
+    def test_task_goes_to_progress_once_before_completion(self):
+        # Lee 的写法：签名前加一条 Task，添加、完成各一条操作记录，然后点完成
+        whens = []
+        self.ops.add_progress = lambda rid, text, when, order_no="": (self.ops.calls.append(("progress", text)), whens.append(when))
+        log = [act(2, 74), act(3, 76), act(4, 72), act(5, 40, related_id="TSK-1"), act(6, 43, related_id="TSK-1")]
+        wp = self.sync.wp = FakeWp(log)
+        wp.tasks = [self.task()]
+        self.sync._pull(self.link())
+        self.sync._pull(self.link())
+        wp.log, wp.done_ts = [*log, act(7, 4)], str(T0 + 4200)
+        self.sync._pull(self.link())
+        self.assertEqual([c for c in self.ops.calls if c[0] == "progress"], [("progress", "[WorkPal] Task: Replaced ignition switch")])
+        self.assertEqual(whens, [utc(T0 + 3600)])
+        self.assertEqual(self.ops.calls[-1][0], "complete")
+
+    def test_edited_office_and_deleted_tasks(self):
+        wp = self.sync.wp = FakeWp([act(2, 69)])
+        wp.tasks = [self.task(), self.task("TSK-2", "Office to-do", by="", user=OFFICE_WP), self.task("TSK-3", "gone", delete_id="DEL-1"), self.task("TSK-4", " ")]
+        self.sync._pull(self.link())
+        wp.tasks = [self.task(text="Replaced switch and relay"), self.task("TSK-2", "Office to-do")]  # 改了内容；办公室的那条工程师点了完成
+        self.sync._pull(self.link())
+        self.assertEqual([c[1] for c in self.ops.calls if c[0] == "progress"],
+                         ["[WorkPal] Task: Replaced ignition switch", "[WorkPal] Task (edited): Replaced switch and relay", "[WorkPal] Task: Office to-do"])
+
+    def test_task_write_failure_is_retried_before_completion(self):
+        good = self.ops.add_progress
+        def boom(*a, **kw): raise RuntimeError("boom")
+        self.ops.add_progress = boom
+        wp = self.sync.wp = FakeWp([act(2, 74), act(3, 76), act(4, 4)], done_ts=str(T0 + 2400))
+        wp.tasks = [self.task()]
+        self.sync._pull(self.link())
+        self.assertEqual((self.link()["state"], self.link()["retries"]), ("open", 1))
+        self.assertNotIn("complete", [c[0] for c in self.ops.calls])
+        self.ops.add_progress = good
+        self.sync._pull(self.link())
+        self.assertEqual([c[0] for c in self.ops.calls][-2:], ["progress", "complete"])
+        self.assertEqual(self.link()["state"], "done")
+
     def test_cancelled_in_d365_deletes_untouched_workpal_job(self):
         self.ops.status = F.CANCELLED
         # 接收、办公室的备注和配件不算干过活
@@ -340,7 +382,7 @@ class Pull(unittest.TestCase):
 
     def test_cancelled_job_with_engineer_work_is_kept_and_unassigned(self):
         self.ops.status = F.CANCELLED
-        for work in (act(4, 74), act(4, 72), act(4, 3), act(4, 8, OFFICE_WP), act(4, 59), act(4, 27)):
+        for work in (act(4, 74), act(4, 72), act(4, 3), act(4, 8, OFFICE_WP), act(4, 59), act(4, 27), act(4, 40, related_id="TSK-1")):
             self.sync._set_link("R1", state="open")
             wp = self.sync.wp = FakeWp([act(3, 69), work])
             self.sync._pull(self.link())
