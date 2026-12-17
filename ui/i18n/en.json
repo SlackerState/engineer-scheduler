@@ -1242,5 +1242,18 @@
   "未分类": "Unclassified",
   "没读到工单的操作记录": "could not read the job's action log",
   "WorkPal Task 写入 D365 失败：{{e}}": "Failed to write WorkPal task to D365: {{e}}",
-  "{{name}} 的 Task「{{title}}」已写入 D365 {{where}}": "Task \"{{title}}\" from {{name}} added to D365 {{where}}"
+  "{{name}} 的 Task「{{title}}」已写入 D365 {{where}}": "Task \"{{title}}\" from {{name}} added to D365 {{where}}",
+  "修改分类": "Change type",
+  "选择新分类": "Choose new type",
+  "已选 {{n}} 张": "{{n}} selected",
+  "点照片选中，可以选多张": "Click photos to select; you can pick several",
+  "修改照片分类": "Change photo type",
+  "现在的分类": "Current type",
+  "新分类": "New type",
+  "同 D365 附件页：改分类时文件名也会换成该分类的英文名，电子工单上印的就是这个名字（换件新旧对比照、服务工作单照、OA 报告保留原文件名）。": "Same as the D365 attachments tab: the file name also changes to the type's English name, which is what the electronic work order prints (old vs new parts, service work sheet and OA report keep their file names).",
+  "已改 {{n}} 张照片的分类": "Changed the type of {{n}} photo(s)",
+  "工单 {{no}} 当前状态为「{{s}}」，D365 不允许再改附件": "Order {{no}} is \"{{s}}\"; D365 no longer allows attachment changes",
+  "这张工单在 D365 里不能选这个附件类型": "D365 does not offer this attachment type for this order",
+  "选中的照片在 D365 里已经没有了，请刷新后重新选": "The selected photos are no longer in D365; refresh and select again",
+  "D365 没有改成功：{{n}} 张照片还是原来的分类": "D365 did not apply the change: {{n}} photo(s) still have the old type"
 }

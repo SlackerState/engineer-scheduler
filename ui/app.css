@@ -365,6 +365,11 @@ td.st-blank { color: var(--muted); }
 .files .ph-thumbs img { width: 64px; height: 64px; border-width: 1px; }
 .files .ph-thumbs img:hover { border-color: var(--accent); }
 .ph-thumbs img.broken { opacity: .35; cursor: default; }
+.file-edit { margin-top: 6px; gap: 8px; }
+.files .picking .ph-thumbs img { cursor: cell; }
+.files .ph-thumbs img.picked { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 0; }
+.modal .ph-thumbs { max-height: 240px; overflow: auto; }
+.viewer-toolbar > ul > li.viewer-retype { width: auto; padding: 0 10px; border-radius: 12px; color: #fff; font-size: 12px; line-height: 24px; }
 
 /* ---------- iWMS 库存 / SIS 替代件 ---------- */
 .stock-wh { padding: 8px 0; border-bottom: 1px dashed var(--line); }

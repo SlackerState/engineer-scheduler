@@ -173,6 +173,56 @@ class OrderFiles(unittest.TestCase):
         self.assertTrue(all(c.kwargs["method"] == "POST" and c.args[1].endswith("/mcs_QueryUploadFile") for c in browser.fetch_json.call_args_list))
 
 
+class FileTypes(unittest.TestCase):
+    def d365(self, status=100, order_type=30, travel=20, applies=True):
+        files = [{"ID": "a", "Name": "WorkPal_Far_shot_1.JPG", "Type": "011"}, {"ID": "b", "Name": "1779.png", "Type": "000"},
+                 {"ID": "c", "Name": "Whole machine far shot.jpg", "Type": "002"}]
+        sent = []
+
+        def fetch(base, url, method=None, body=None, **kw):
+            if url.endswith("/mcs_UpdateUploadFileType"):
+                sent.append(body)
+                for f in files:
+                    if applies and f["ID"] in json.loads(body["IDs"]):
+                        f.update(Type=body["Type"], Name=body["FileName"])
+                return {}
+            if url.endswith("/mcs_QueryUploadFile"):
+                return {"Result": json.dumps({"TotalCount": len(files), "Results": files})}
+            return {"mcs_ordernumber": "2612019104", "mcs_orderstatus": status, "mcs_ordertype": order_type, "mcs_travelmode": travel}
+        browser = mock.Mock()
+        browser.fetch_json.side_effect = fetch
+        return D365(browser, lambda: {"d365_url": "https://x.crm4.dynamics.com"}), sent
+
+    def test_types_follow_order_type_and_travel_mode(self):
+        repair, _ = self.d365()
+        self.assertEqual(repair.file_rules("so1")["types"], ["001", "002", "003", "004", "005", "006", "009", "011", "015", "017", "100", "101"])
+        service, _ = self.d365(order_type=80, travel=30)
+        self.assertEqual(service.file_rules("so1")["types"], ["001", "002", "003", "006", "007", "008", "009", "011", "015", "017", "100", "101"])
+
+    def test_sends_same_request_as_d365_page(self):
+        d, sent = self.d365()
+        self.assertEqual(d.set_file_type("so1", ["a", "b", "c"], "002"), 2, "已经是这一类的不再写")
+        self.assertEqual(sent, [{"IDs": json.dumps([i]), "EntityID": "so1", "EntityName": "mcs_serviceorder", "Type": "002", "FileName": n}
+                                for i, n in (("a", "Whole machine far shot.JPG"), ("b", "Whole machine far shot.png"))])
+
+    def test_keeps_file_name_when_standard_name_unknown(self):
+        d, sent = self.d365()
+        d.set_file_type("so1", ["a"], "006")
+        self.assertEqual(sent[0]["FileName"], "WorkPal_Far_shot_1.JPG")
+
+    def test_refuses_before_writing(self):
+        for kw, ids, code in (({"status": 110}, ["a"], "002"), ({"status": 15}, ["a"], "002"), ({}, ["a"], "007"), ({}, ["gone"], "002"), ({}, [], "002")):
+            d, sent = self.d365(**kw)
+            with self.subTest(kw=kw, ids=ids, code=code), self.assertRaises(RuntimeError):
+                d.set_file_type("so1", ids, code)
+            self.assertEqual(sent, [])
+
+    def test_reports_when_d365_did_not_apply(self):
+        d, _ = self.d365(applies=False)
+        with self.assertRaises(RuntimeError):
+            d.set_file_type("so1", ["a"], "002")
+
+
 class Nodes(unittest.TestCase):
     @staticmethod
     def ev(*pairs):

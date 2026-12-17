@@ -320,7 +320,7 @@ class D365:
             added.append({**part, "qty": it["qty"], "line": r.get("mcs_name") or ""})
         return {"added": added, "failed": failed}
 
-    # ---------- 附件（只读）：同工单「附件」页 ----------
+    # ---------- 附件：同工单「附件」页 ----------
     def upload_files(self, rid: str, entity: str = "mcs_serviceorder") -> list[dict]:
         """单上的附件，原样返回 D365 的行（同附件页的 mcs_QueryUploadFile，一页一页取）：
         {ID, Name, Type 附件类型代码, UserName 上传人, CreateTime（UTC，不带 Z）, FileUrl, FileSize}。
@@ -347,6 +347,46 @@ class D365:
                         "time": to_local(utc if not utc or utc.endswith("Z") else utc + "Z"),  # D365 给的是 UTC，不带 Z
                         "size": f.get("FileSize") or "", "url": f.get("FileUrl") or "", "image": ext in IMAGE_EXTS})
         return out
+
+    def file_rules(self, rid: str) -> dict:
+        """这单的附件能不能改类型、能改成哪些：{editable, types, no, status}。同 D365 附件页：服务完工后整页只读；
+        可选类型按工单来（维修单多故障近 / 远照，自驾的多出发前 / 到达后里程照），选别的类型附件页上会看不到这张照片。"""
+        o = self.browser.fetch_json(self.base, self._api(
+            f"{ENTITY_SET}({rid})?$select=mcs_ordernumber,mcs_orderstatus,mcs_ordertype,mcs_travelmode"))
+        st = o.get("mcs_orderstatus") or 0
+        types = set(FILE_TYPES_ALWAYS)
+        if o.get("mcs_ordertype") == ORDER_TYPE_REPAIR:
+            types |= {"004", "005"}
+        if o.get("mcs_travelmode") == TRAVEL_SELF_DRIVING:
+            types |= {"007", "008"}
+        return {"editable": st != 15 and st <= 100, "types": sorted(types), "no": o.get("mcs_ordernumber") or "",
+                "status": o.get("mcs_orderstatus" + FV) or str(st)}
+
+    def set_file_type(self, rid: str, ids: list[str], code: str) -> int:
+        """把几张照片改成另一种附件类型，同 D365 附件页的「文件类型」下拉（mcs_UpdateUploadFileType）：
+        IDs 是文件号的 JSON 数组，FileName 是类型的标准英文名 + 原扩展名（D365 改类型时会一起改文件名，电子工单上印的就是它）。
+        不知道标准英文名的类型保留原文件名。改完重新读一遍核对，返回改了几张。"""
+        rules = self.file_rules(rid)
+        if not rules["editable"]:
+            raise RuntimeError(tr('工单 {{no}} 当前状态为「{{s}}」，D365 不允许再改附件', no=rules["no"], s=rules["status"]))
+        if code not in rules["types"]:
+            raise RuntimeError(tr('这张工单在 D365 里不能选这个附件类型'))
+        have = {f["ID"]: f for f in self.upload_files(rid) if f.get("ID")}
+        if not ids or any(i not in have for i in ids):
+            raise RuntimeError(tr('选中的照片在 D365 里已经没有了，请刷新后重新选'))
+        todo = [i for i in dict.fromkeys(ids) if have[i].get("Type") != code]
+        for i in todo:  # 扩展名可能不同，逐张改
+            name = have[i].get("Name") or ""
+            if code in FILE_TYPE_EN:
+                name = FILE_TYPE_EN[code] + ("." + name.rsplit(".", 1)[-1] if "." in name else "")
+            self._action("mcs_UpdateUploadFileType", {"IDs": json.dumps([i]), "EntityID": rid, "EntityName": "mcs_serviceorder",
+                                                      "Type": code, "FileName": name})
+        if todo:
+            now = {f.get("ID"): f.get("Type") for f in self.upload_files(rid)}
+            bad = [i for i in todo if now.get(i) != code]
+            if bad:
+                raise RuntimeError(tr('D365 没有改成功：{{n}} 张照片还是原来的分类', n=len(bad)))
+        return len(todo)
 
     # ---------- 服务项目 → 其他费用（mcs_serviceotherfee：工时费、路途时间费、里程费、运输费等） ----------
     # 同 D365 工单「服务项目」标签页的「其他费用」子表：选费用类型、填数量，行号、单价、金额由 D365 插件
@@ -1233,6 +1273,14 @@ WRITEOFF_SELECT = ["mcs_partswriteoffdocid", "_mcs_serviceorderid_value", "mcs_c
                    "mcs_synchronizationstatus", "mcs_erpmessage", "_mcs_repairmaterialorderid_value", "createdon"]
 # 借料单变更单（BCG）：变更订单状态 10 创建 / 20 提交 / 30 已完成 / 40 已取消 / 50 已作废；mcs_scraporder 是 = 作废整张借料单
 IMAGE_EXTS = {"jpg", "jpeg", "png", "gif", "bmp", "webp", "heic"}  # 附件里当照片显示的扩展名
+ORDER_TYPE_REPAIR, TRAVEL_SELF_DRIVING = 30, 30  # mcs_ordertype 维修 / mcs_travelmode 自驾
+# D365 附件页每张工单都能选的类型（另有 000 未分类，不给选）；维修单、自驾的另加，见 file_rules
+FILE_TYPES_ALWAYS = ("001", "002", "003", "006", "009", "011", "015", "017", "100", "101")
+# 类型的标准英文名（D365 附件页改类型、App 上传时用作文件名）。006 / 009 / 015 没查到标准名，改成这几类时保留原文件名
+FILE_TYPE_EN = {"001": "Nameplate number", "002": "Whole machine far shot", "003": "Working hours photo",
+                "004": "Fault recent photography", "005": "Fault distant photo", "007": "Mileage photo before departure",
+                "008": "Mileage photo upon arrival", "011": "Other photos", "017": "Man machine group photo",
+                "100": "Completion Certificate", "101": "Electronic Work Order"}
 
 CHANGE_SELECT = ["mcs_repairmaterialorderchangeid", "mcs_name", "_mcs_borroworder_value", "mcs_changeorderstatus", "mcs_approvalstatus",
                  "mcs_borrowchangereason", "mcs_scraporder", "mcs_synchronizationstatus", "createdon", "modifiedon", "_ownerid_value"]

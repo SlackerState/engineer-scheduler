@@ -592,12 +592,26 @@ class Api:
         return {**self.order_fees(oid), "fixed": fixed}
 
     def order_files(self, oid):
-        """这单 D365 附件页上的照片和文件（只读）。D365 没登录时返回 need_login。"""
+        """这单 D365 附件页上的照片和文件，以及能不能改照片分类、能改成哪些。D365 没登录时返回 need_login。"""
         o = self._d365_order(oid)
         try:
-            return {"files": self._d365.order_files(o["d365_id"])}
+            files = self._d365.order_files(o["d365_id"])
+            try:
+                rules = self._d365.file_rules(o["d365_id"])
+            except NeedLogin:
+                raise
+            except Exception:  # noqa: BLE001  读不到规则时照片照样能看，只是不能改分类
+                rules = {"editable": False, "types": []}
+            return {"files": files, "editable": rules["editable"], "types": rules["types"]}
         except NeedLogin as e:
             return {"need_login": True, "message": str(e)}
+
+    @_keeps_order
+    def set_file_type(self, oid, ids, code):
+        """改几张照片的附件类型（写回 D365）。"""
+        o = self._d365_order(oid)
+        n = self._d365_call(self._d365.set_file_type, o["d365_id"], [str(i) for i in ids or []], str(code or ""))
+        return {**self.order_files(oid), "changed": n}
 
     def order_nodes(self, oid):
         """工单各节点时间和按节点算的路途 / 现场小时数。D365 没登录时返回 need_login。"""

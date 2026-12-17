@@ -1178,12 +1178,15 @@ document.addEventListener('error', e => {
 }, true);
 
 // 全屏看原图（Viewer.js）：滚轮缩放、拖动、旋转，左右键切换，Esc 关闭
-function viewPhotos(photos, index, no) {
+// retype：给了就在工具栏多一个「修改分类」，点了关掉大图、回调当前这张的序号
+function viewPhotos(photos, index, no, retype) {
   const list = document.createElement('div');
   list.innerHTML = photos.map((p, i) => `<img src="${esc(p.thumb)}" data-full="${esc(p.full)}" alt="${esc(no)}  ${i + 1} / ${photos.length}${p.title ? '  ' + esc(p.title) : ''}">`).join('');
   const v = new Viewer(list, {
     url: 'data-full', zIndex: 80, title: [1, img => img.alt], navbar: photos.length > 1, hidden: () => v.destroy(),
-    toolbar: {zoomIn: 1, zoomOut: 1, oneToOne: 1, reset: 1, prev: photos.length > 1, next: photos.length > 1, rotateLeft: 1, rotateRight: 1},
+    toolbar: {zoomIn: 1, zoomOut: 1, oneToOne: 1, reset: 1, prev: photos.length > 1, next: photos.length > 1, rotateLeft: 1, rotateRight: 1,
+      ...(retype ? {retype: {show: 1, click: () => { const i = v.index; v.hide(); retype(i); }}} : {})},
+    ready: () => { const b = $('.viewer-retype', v.viewer); if (b) b.textContent = t('修改分类'); },
   });
   v.view(index);
 }
@@ -1936,7 +1939,7 @@ function addFeeDialog(oid) {
 // 维修代码由 D365 按处理方式自动匹配。能加的条件同 D365：「是否存在故障」不是否，派工之后、现场完工及以前
 const nodeName = n => (LANG === 'en' ? n.name_en || n.name_zh : n.name_zh || n.name_en) || n.code;
 
-// 工单附件（D365 附件页，只读）：照片按附件类型分组显示缩略图，点开用大图查看器；其他文件点名字用浏览器打开
+// 工单附件（D365 附件页）：照片按附件类型分组显示缩略图，点开用大图查看器，可以改分类；其他文件点名字用浏览器打开
 // 类型代码和名字同 D365 语言包 mcs_serviceorder_filetype_*，按 D365 附件页的顺序
 const FILE_TYPES = [['001', '铭牌号'], ['002', '整机远照'], ['003', '工时小时照'], ['004', '故障近照'], ['005', '故障远照'],
   ['006', '换件新旧对比照'], ['007', '出发前里程照'], ['008', '到达后里程照'], ['009', '服务工作单照'], ['010', '拆机设备完工照'],
@@ -1950,6 +1953,11 @@ async function loadOrderFiles(oid) {
   $('#od-files-refresh').onclick = () => loadOrderFiles(oid);
   const r = await api('order_files', oid).catch(e => ({error: e.message}));
   if (!box.isConnected || (S.curOrder || {}).id !== oid) return;
+  showOrderFiles(oid, r);
+}
+
+function showOrderFiles(oid, r) {
+  const box = $('#od-files');
   if (r.error || r.need_login) { box.innerHTML = `<div class="muted small">${esc(r.error || r.message)}</div>`; return; }
   const photos = r.files.filter(f => f.image && f.url), docs = r.files.filter(f => !f.image && f.url);
   if (!photos.length && !docs.length) { box.innerHTML = `<div class="muted small">${t('这单还没有附件')}</div>`; return; }
@@ -1959,18 +1967,78 @@ async function loadOrderFiles(oid) {
   const list = groups.flatMap(g => photos.filter(f => f.type === g));  // 查看器按分组后的顺序翻页，和缩略图一致
   const label = f => `${fileTypeName(f.type)} · ${f.time}${f.user ? ' · ' + f.user.replace(/@.*/, '') : ''}`;
   const thumbs = g => list.map((f, i) => f.type === g ? `<img src="${esc(f.url)}" data-i="${i}" loading="lazy" alt="" title="${esc(label(f))}">` : '').join('');
-  box.innerHTML = `<div class="muted small">${t('{{n}} 张照片', {n: photos.length})}${docs.length ? ' · ' + t('{{n}} 个文件', {n: docs.length}) : ''}</div>
+  const canEdit = r.editable && photos.length && r.types.length;
+  box.innerHTML = `<div class="row small"><span class="muted">${t('{{n}} 张照片', {n: photos.length})}${docs.length ? ' · ' + t('{{n}} 个文件', {n: docs.length}) : ''}</span>
+      ${canEdit ? `<button class="link" id="od-files-edit">${t('修改分类')}</button>` : ''}</div>
+    <div class="row small file-edit" id="od-files-bar" hidden><span id="od-files-n"></span>
+      <button class="primary" id="od-files-next" disabled>${t('选择新分类')}</button><button id="od-files-cancel">${t('取消')}</button></div>
     <div class="file-groups">${groups.map(g => `<div class="file-group"><span class="lbl small">${esc(fileTypeName(g))}</span><div class="ph-thumbs">${thumbs(g)}</div></div>`).join('')}</div>
     ${docs.length ? `<div class="file-group file-docs"><span class="lbl small">${t('其他文件')}</span><div>${docs.map((f, i) =>
       `<div class="small"><button class="link" data-doc="${i}">${ic('file-type-doc', 'sm')} ${esc(f.name)}</button>
         <span class="muted">${esc(fileTypeName(f.type))} · ${esc(f.size)} · ${esc(f.time)}</span></div>`).join('')}</div></div>` : ''}`;
+  let picked = null;  // 改分类时选中的照片序号；null 是平时，点照片看大图
+  const retype = files => fileTypeDialog(oid, files, r.types);
+  const pickMode = on => {
+    picked = on ? new Set() : null;
+    box.classList.toggle('picking', on);
+    $('#od-files-bar').hidden = !on; $('#od-files-edit').hidden = on;
+    $$('img.picked', box).forEach(x => x.classList.remove('picked'));
+    showPicked();
+  };
+  const showPicked = () => {
+    $('#od-files-n').textContent = picked && picked.size ? t('已选 {{n}} 张', {n: picked.size}) : t('点照片选中，可以选多张');
+    $('#od-files-next').disabled = !(picked && picked.size);
+  };
+  if (canEdit) {
+    $('#od-files-edit').onclick = () => pickMode(true);
+    $('#od-files-cancel').onclick = () => pickMode(false);
+    $('#od-files-next').onclick = () => retype([...picked].map(i => list[i]));
+  }
   box.onclick = e => {
     const img = e.target.closest('img[data-i]');
-    if (img) { viewPhotos(list.map(f => ({thumb: f.url, full: f.url, title: label(f)})), +img.dataset.i, (S.curOrder || {}).service_order_no || ''); return; }
+    if (img && picked) {
+      const i = +img.dataset.i;
+      if (!picked.delete(i)) picked.add(i);
+      img.classList.toggle('picked', picked.has(i)); showPicked();
+      return;
+    }
+    if (img) {
+      viewPhotos(list.map(f => ({thumb: f.url, full: f.url, title: label(f)})), +img.dataset.i, (S.curOrder || {}).service_order_no || '',
+        canEdit ? i => retype([list[i]]) : null);
+      return;
+    }
     const doc = e.target.closest('[data-doc]');
     if (doc) api('open_url', docs[+doc.dataset.doc].url);
   };
   $$('img', box).forEach(img => { img.onerror = () => { img.classList.add('broken'); img.title = t('照片打不开（链接可能已过期，点「从 D365 刷新」）'); }; });
+}
+
+// 改照片分类：files 是选中的照片，types 是这张工单在 D365 里能选的类型
+function fileTypeDialog(oid, files, types) {
+  const cur = files.every(f => f.type === files[0].type) ? files[0].type : '';
+  modal(`<h2>${t('修改照片分类')}</h2>
+    <div class="ph-thumbs">${files.map(f => `<img src="${esc(f.url)}" alt="" title="${esc(fileTypeName(f.type))}">`).join('')}</div>
+    ${cur ? `<div class="small muted">${t('现在的分类')}: ${esc(fileTypeName(cur))}</div>` : ''}
+    <div class="form"><label>${t('新分类')}<select id="ft-type"><option value="">${t('请选择')}</option>${FILE_TYPES.filter(x => types.includes(x[0]) && x[0] !== cur)
+      .map(x => `<option value="${x[0]}">${esc(t(x[1]))}</option>`).join('')}</select></label></div>
+    <p class="muted small" style="margin:0">${t('同 D365 附件页：改分类时文件名也会换成该分类的英文名，电子工单上印的就是这个名字（换件新旧对比照、服务工作单照、OA 报告保留原文件名）。')}</p>
+    <div class="actions"><button data-close>${t('取消')}</button><button class="primary" id="ft-ok" disabled>${t('保存到 D365')}</button></div>`, (box, close) => {
+    const sel = $('#ft-type', box), ok = $('#ft-ok', box);
+    $('[data-close]', box).onclick = close;
+    sel.onchange = () => { ok.disabled = !sel.value; };
+    ok.onclick = async () => {
+      ok.disabled = sel.disabled = true; ok.textContent = t('正在写入 D365…');
+      const r = await safe(() => api('set_file_type', oid, files.map(f => f.id), sel.value));
+      if (!r) {  // 可能已经改了一部分，重新读一遍
+        ok.disabled = sel.disabled = false; ok.textContent = t('保存到 D365');
+        if ((S.curOrder || {}).id === oid) loadOrderFiles(oid);
+        return;
+      }
+      close();
+      toast(t('已改 {{n}} 张照片的分类', {n: r.changed}));
+      if ((S.curOrder || {}).id === oid && $('#od-files')) showOrderFiles(oid, r);
+    };
+  });
 }
 
 async function loadOrderFaults(oid) {
