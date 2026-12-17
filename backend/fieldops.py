@@ -212,8 +212,12 @@ class FieldOps:
         return ""
 
     def add_progress(self, rid: str, text: str, when: datetime, order_no: str = ""):
-        self._post("mcs_serviceorderprocessingprogresses", {"mcs_processingprogress": text[:2000], "mcs_processingtime": iso(when),
-                                                            "mcs_serviceorder@odata.bind": f"/{ENTITY_SET}({rid})"})
+        row = self._post("mcs_serviceorderprocessingprogresses", {"mcs_processingprogress": text[:2000], "mcs_processingtime": iso(when),
+                                                                  "mcs_serviceorder@odata.bind": f"/{ENTITY_SET}({rid})"})
+        try:  # 新建时 D365 会把时间改成当前时间，建好后再改成实际时间
+            self._patch(f"mcs_serviceorderprocessingprogresses({row['mcs_serviceorderprocessingprogressid']})", {"mcs_processingtime": iso(when)})
+        except Exception:  # noqa: BLE001 - 内容已经写进去了；报错会重试、写成两条，时间不准就算了
+            pass
 
     def upload_file(self, rid: str, name: str, data: bytes, ftype: str) -> str:
         """给工单加一个附件，同 D365 工单的附件页（mcs_/CommonCore/Scripts/fileUpload.js）：

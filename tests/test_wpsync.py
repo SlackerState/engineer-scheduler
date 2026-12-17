@@ -348,6 +348,17 @@ class Pull(unittest.TestCase):
         self.assertEqual(whens, [utc(T0 + 3600)])
         self.assertEqual(self.ops.calls[-1][0], "complete")
 
+    def test_progress_time_is_set_again_after_create(self):
+        ops, calls = F.FieldOps(None), []
+        ops._post = lambda path, body: calls.append(("post", path)) or {"mcs_serviceorderprocessingprogressid": "PP1"}
+        ops._patch = lambda path, body: calls.append(("patch", path, body))
+        ops.add_progress("R1", "x", utc(T0))
+        self.assertEqual(calls[1], ("patch", "mcs_serviceorderprocessingprogresses(PP1)", {"mcs_processingtime": F.iso(utc(T0))}))
+
+        def boom(*a): raise RuntimeError("boom")
+        ops._patch = boom
+        ops.add_progress("R1", "x", utc(T0))  # 时间没改成不报错，免得重试写成两条
+
     def test_edited_office_and_deleted_tasks(self):
         wp = self.sync.wp = FakeWp([act(2, 69)])
         wp.tasks = [self.task(), self.task("TSK-2", "Office to-do", by="", user=OFFICE_WP), self.task("TSK-3", "gone", delete_id="DEL-1"), self.task("TSK-4", " ")]
