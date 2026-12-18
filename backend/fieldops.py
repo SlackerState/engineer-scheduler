@@ -26,7 +26,6 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from .i18n import tr
-from . import net
 from .browser import NeedLogin
 from .d365 import D365, ENTITY_SET, FV, NODE_NAMES
 
@@ -220,21 +219,8 @@ class FieldOps:
             pass
 
     def upload_file(self, rid: str, name: str, data: bytes, ftype: str) -> str:
-        """给工单加一个附件，同 D365 工单的附件页（mcs_/CommonCore/Scripts/fileUpload.js）：
-        mcs_InitUploadFile 拿到文件号和上传地址 → PUT 文件 → mcs_CommitUploadFile。返回 D365 的文件号。"""
-        res = self.d._action("mcs_InitUploadFile", {"EntityID": rid, "EntityName": self.ENTITY, "FileName": name, "Type": ftype})
-        if isinstance(res.get("Result"), str):
-            res = json.loads(res["Result"])
-        fid, url = res.get("ID"), res.get("FileUrl")
-        if not fid or not url:
-            raise RuntimeError(tr('D365 没有给出上传地址：{{r}}', r=str(res)[:200]))
-        # 一次 PUT 整个文件（Azure Blob 的 Put Blob；网页按 4 MB 分块对同一地址 PUT，照片都小于 4 MB 时和这一样）
-        r = net.request("D365", "PUT", url, content=data, timeout=180, headers={
-            "Content-Type": "application/octet-stream", "x-ms-version": "2019-12-12", "x-ms-blob-type": "BlockBlob",
-            "x-ms-date": datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")})
-        net.check("D365", r)
-        self.d._action("mcs_CommitUploadFile", {"ID": fid, "EntityID": rid, "EntityName": self.ENTITY})
-        return fid
+        """给工单加一个附件（见 D365.upload_file）。返回 D365 的文件号。"""
+        return self.d.upload_file(rid, name, data, ftype, self.ENTITY)
 
     # ---------- 服务车：领车 / 还车 ----------
     def vehicle_for(self, user_id: str) -> dict | None:

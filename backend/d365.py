@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 from datetime import datetime, timezone
 from urllib.parse import quote
 
+from . import net
 from .i18n import join, tr
 from .browser import Browser, NeedLogin
 
@@ -336,6 +338,35 @@ class D365:
                 return out
             page += 1
 
+    def upload_file(self, rid: str, name: str, data: bytes, ftype: str, entity: str = "mcs_serviceorder") -> str:
+        """给单子加一个附件，同 D365 工单的附件页（mcs_/CommonCore/Scripts/fileUpload.js）：
+        mcs_InitUploadFile 拿到文件号和上传地址 → PUT 文件 → mcs_CommitUploadFile。返回 D365 的文件号。"""
+        res = self._action("mcs_InitUploadFile", {"EntityID": rid, "EntityName": entity, "FileName": name, "Type": ftype})
+        if isinstance(res.get("Result"), str):
+            res = json.loads(res["Result"])
+        fid, url = res.get("ID"), res.get("FileUrl")
+        if not fid or not url:
+            raise RuntimeError(tr('D365 没有给出上传地址：{{r}}', r=str(res)[:200]))
+        # 一次 PUT 整个文件（Azure Blob 的 Put Blob；网页按 4 MB 分块对同一地址 PUT，照片都小于 4 MB 时和这一样）
+        r = net.request("D365", "PUT", url, content=data, timeout=180, headers={
+            "Content-Type": "application/octet-stream", "x-ms-version": "2019-12-12", "x-ms-blob-type": "BlockBlob",
+            "x-ms-date": datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")})
+        net.check("D365", r)
+        self._action("mcs_CommitUploadFile", {"ID": fid, "EntityID": rid, "EntityName": entity})
+        return fid
+
+    def add_photo(self, rid: str, name: str, data: bytes, code: str) -> str:
+        """工单详情里拖进来的一张照片 → D365 附件。能不能传、能选哪些类型同改分类（file_rules）；
+        文件名用类型的标准英文名（电子工单上印的名字），没有标准名的类型用原文件名。返回 D365 的文件号。"""
+        ext = next((e for sig, e in IMAGE_SIGNATURES if data.startswith(sig)), "")
+        if not ext:
+            raise RuntimeError(tr('「{{name}}」不是能上传的照片（支持 JPG、PNG）', name=name))
+        if len(data) > MAX_PHOTO_BYTES:
+            raise RuntimeError(tr('「{{name}}」太大了，单张照片不能超过 {{n}} MB', name=name, n=MAX_PHOTO_BYTES >> 20))
+        self._check_file_rules(rid, code)
+        stem = re.sub(r'[\\/:*?"<>|\s]+', "_", name.rsplit(".", 1)[0]).strip("_")[:100]
+        return self.upload_file(rid, f"{FILE_TYPE_EN.get(code) or stem or 'photo'}.{ext}", data, code)
+
     def order_files(self, rid: str) -> list[dict]:
         """工单详情用的附件清单：照片（按扩展名判断）和其他文件，按上传时间先后（time 是本机时间）。"""
         out = []
@@ -362,15 +393,18 @@ class D365:
         return {"editable": st != 15 and st <= 100, "types": sorted(types), "no": o.get("mcs_ordernumber") or "",
                 "status": o.get("mcs_orderstatus" + FV) or str(st)}
 
-    def set_file_type(self, rid: str, ids: list[str], code: str) -> int:
-        """把几张照片改成另一种附件类型，同 D365 附件页的「文件类型」下拉（mcs_UpdateUploadFileType）：
-        IDs 是文件号的 JSON 数组，FileName 是类型的标准英文名 + 原扩展名（D365 改类型时会一起改文件名，电子工单上印的就是它）。
-        不知道标准英文名的类型保留原文件名。改完重新读一遍核对，返回改了几张。"""
+    def _check_file_rules(self, rid: str, code: str):
         rules = self.file_rules(rid)
         if not rules["editable"]:
             raise RuntimeError(tr('工单 {{no}} 当前状态为「{{s}}」，D365 不允许再改附件', no=rules["no"], s=rules["status"]))
         if code not in rules["types"]:
             raise RuntimeError(tr('这张工单在 D365 里不能选这个附件类型'))
+
+    def set_file_type(self, rid: str, ids: list[str], code: str) -> int:
+        """把几张照片改成另一种附件类型，同 D365 附件页的「文件类型」下拉（mcs_UpdateUploadFileType）：
+        IDs 是文件号的 JSON 数组，FileName 是类型的标准英文名 + 原扩展名（D365 改类型时会一起改文件名，电子工单上印的就是它）。
+        不知道标准英文名的类型保留原文件名。改完重新读一遍核对，返回改了几张。"""
+        self._check_file_rules(rid, code)
         have = {f["ID"]: f for f in self.upload_files(rid) if f.get("ID")}
         if not ids or any(i not in have for i in ids):
             raise RuntimeError(tr('选中的照片在 D365 里已经没有了，请刷新后重新选'))
@@ -1273,6 +1307,8 @@ WRITEOFF_SELECT = ["mcs_partswriteoffdocid", "_mcs_serviceorderid_value", "mcs_c
                    "mcs_synchronizationstatus", "mcs_erpmessage", "_mcs_repairmaterialorderid_value", "createdon"]
 # 借料单变更单（BCG）：变更订单状态 10 创建 / 20 提交 / 30 已完成 / 40 已取消 / 50 已作废；mcs_scraporder 是 = 作废整张借料单
 IMAGE_EXTS = {"jpg", "jpeg", "png", "gif", "bmp", "webp", "heic"}  # 附件里当照片显示的扩展名
+IMAGE_SIGNATURES = ((b"\xff\xd8\xff", "jpg"), (b"\x89PNG\r\n\x1a\n", "png"))  # 能上传的照片按文件头认；别的格式界面先转成 JPG
+MAX_PHOTO_BYTES = 10 << 20
 ORDER_TYPE_REPAIR, TRAVEL_SELF_DRIVING = 30, 30  # mcs_ordertype 维修 / mcs_travelmode 自驾
 # D365 附件页每张工单都能选的类型（另有 000 未分类，不给选）；维修单、自驾的另加，见 file_rules
 FILE_TYPES_ALWAYS = ("001", "002", "003", "006", "009", "011", "015", "017", "100", "101")

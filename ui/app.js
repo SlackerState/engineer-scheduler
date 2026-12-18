@@ -435,6 +435,7 @@ async function openOrder(id) {
     if (r) saveFile(r);
   };
   S.curOrder = o;
+  S.photoDrop = null;  // 附件读出来、确认能传照片后再打开
   $('#od-form').addEventListener('input', () => { $('#od-form').dataset.dirty = '1'; });
   if (fromD365) { loadOrderParts(o.id).then(() => autoRefreshOrder(o.id)); loadOrderNodes(o.id); loadOrderFiles(o.id); loadOrderFees(o.id); loadOrderFaults(o.id); }
   const reopen = () => { refreshView(); openOrder(o.id); };
@@ -1960,7 +1961,15 @@ function showOrderFiles(oid, r) {
   const box = $('#od-files');
   if (r.error || r.need_login) { box.innerHTML = `<div class="muted small">${esc(r.error || r.message)}</div>`; return; }
   const photos = r.files.filter(f => f.image && f.url), docs = r.files.filter(f => !f.image && f.url);
-  if (!photos.length && !docs.length) { box.innerHTML = `<div class="muted small">${t('这单还没有附件')}</div>`; return; }
+  const canAdd = r.editable && r.types.length;
+  S.photoDrop = canAdd ? {oid, types: r.types} : null;
+  const addBtn = canAdd ? `<button class="link" id="od-files-add">${ic('plus', 'sm')} ${t('添加照片')}</button>
+    <span class="muted">${t('也可以把照片直接拖到这里，拖到某一类上就归到那一类')}</span>` : '';
+  if (!photos.length && !docs.length) {
+    box.innerHTML = `<div class="row small"><span class="muted">${t('这单还没有附件')}</span>${addBtn}</div>`;
+    if (canAdd) $('#od-files-add').onclick = () => pickPhotos(fs => photoUploadDialog(oid, r.types, fs));
+    return;
+  }
   const codes = FILE_TYPES.map(x => x[0]);
   const rank = c => { const i = codes.indexOf(c); return i < 0 ? codes.length - 1 : i; };
   const groups = [...new Set(photos.map(f => f.type))].sort((a, b) => rank(a) - rank(b));
@@ -1969,10 +1978,10 @@ function showOrderFiles(oid, r) {
   const thumbs = g => list.map((f, i) => f.type === g ? `<img src="${esc(f.url)}" data-i="${i}" loading="lazy" alt="" title="${esc(label(f))}">` : '').join('');
   const canEdit = r.editable && photos.length && r.types.length;
   box.innerHTML = `<div class="row small"><span class="muted">${t('{{n}} 张照片', {n: photos.length})}${docs.length ? ' · ' + t('{{n}} 个文件', {n: docs.length}) : ''}</span>
-      ${canEdit ? `<button class="link" id="od-files-edit">${t('修改分类')}</button>` : ''}</div>
+      ${canEdit ? `<button class="link" id="od-files-edit">${t('修改分类')}</button>` : ''}${addBtn}</div>
     <div class="row small file-edit" id="od-files-bar" hidden><span id="od-files-n"></span>
       <button class="primary" id="od-files-next" disabled>${t('选择新分类')}</button><button id="od-files-cancel">${t('取消')}</button></div>
-    <div class="file-groups">${groups.map(g => `<div class="file-group"><span class="lbl small">${esc(fileTypeName(g))}</span><div class="ph-thumbs">${thumbs(g)}</div></div>`).join('')}</div>
+    <div class="file-groups">${groups.map(g => `<div class="file-group" data-type="${esc(g)}"><span class="lbl small">${esc(fileTypeName(g))}</span><div class="ph-thumbs">${thumbs(g)}</div></div>`).join('')}</div>
     ${docs.length ? `<div class="file-group file-docs"><span class="lbl small">${t('其他文件')}</span><div>${docs.map((f, i) =>
       `<div class="small"><button class="link" data-doc="${i}">${ic('file-type-doc', 'sm')} ${esc(f.name)}</button>
         <span class="muted">${esc(fileTypeName(f.type))} · ${esc(f.size)} · ${esc(f.time)}</span></div>`).join('')}</div></div>` : ''}`;
@@ -1989,6 +1998,7 @@ function showOrderFiles(oid, r) {
     $('#od-files-n').textContent = picked && picked.size ? t('已选 {{n}} 张', {n: picked.size}) : t('点照片选中，可以选多张');
     $('#od-files-next').disabled = !(picked && picked.size);
   };
+  if (canAdd) $('#od-files-add').onclick = () => pickPhotos(fs => photoUploadDialog(oid, r.types, fs));
   if (canEdit) {
     $('#od-files-edit').onclick = () => pickMode(true);
     $('#od-files-cancel').onclick = () => pickMode(false);
@@ -2012,6 +2022,144 @@ function showOrderFiles(oid, r) {
   };
   $$('img', box).forEach(img => { img.onerror = () => { img.classList.add('broken'); img.title = t('照片打不开（链接可能已过期，点「从 D365 刷新」）'); }; });
 }
+
+// ---------- 上传照片到 D365 附件：拖进工单详情，或点「添加照片」选 ----------
+function pickPhotos(done) {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*,.heic,.heif'; inp.multiple = true; inp.hidden = true;
+  document.body.appendChild(inp);  // 要在页面里，Mac 窗口才会弹出选择框
+  inp.onchange = () => { const fs = [...inp.files]; inp.remove(); if (fs.length) done(fs); };
+  inp.click();
+}
+
+// 浏览器能打开的图片都行；大照片（手机原图）缩到长边 2048、存成 JPG，免得电子工单太大。小的 JPG / PNG 原样上传
+const PHOTO_KEEP = 1.5 * 1024 * 1024, PHOTO_SIDE = 2048;
+async function preparePhoto(file) {
+  const url = URL.createObjectURL(file), img = new Image();
+  try {
+    await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; img.src = url; });
+  } catch (_) {
+    URL.revokeObjectURL(url);
+    throw new Error(/\.hei[cf]$/i.test(file.name) ? t('「{{name}}」是 iPhone 的 HEIC 格式，这台电脑打不开，请先转成 JPG', {name: file.name})
+      : t('「{{name}}」不是照片，或者文件坏了', {name: file.name}));
+  }
+  if (/^image\/(jpeg|png)$/.test(file.type) && file.size <= PHOTO_KEEP) return {name: file.name, blob: file, url};
+  const k = Math.min(1, PHOTO_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+  URL.revokeObjectURL(url);
+  const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', .88));
+  return {name: file.name.replace(/\.[^.]*$/, '') + '.jpg', blob, url: URL.createObjectURL(blob)};
+}
+const blobBase64 = blob => new Promise((ok, bad) => {
+  const rd = new FileReader();
+  rd.onload = () => ok(rd.result.split(',')[1]); rd.onerror = () => bad(rd.error);
+  rd.readAsDataURL(blob);
+});
+
+// 选好每张照片的分类再上传；窗口开着时还能继续拖照片进来。某张失败留在窗口里，可以再点上传
+function photoUploadDialog(oid, types, files, type = '') {
+  const items = [];
+  let busy = false, done = 0;
+  const opts = cur => `<option value="">${t('请选择')}</option>` + FILE_TYPES.filter(x => types.includes(x[0]))
+    .map(x => `<option value="${x[0]}" ${x[0] === cur ? 'selected' : ''}>${esc(t(x[1]))}</option>`).join('');
+  modal(`<h2>${t('上传照片到 D365')} <span class="mono">${esc((S.curOrder || {}).service_order_no || '')}</span></h2>
+    <div class="row small" id="pu-allrow"><span>${t('全部设为')}</span><select id="pu-all">${opts('')}</select></div>
+    <div id="pu-list" class="pu-list"></div>
+    <p class="muted small" style="margin:0">${t('文件名会换成分类的英文名，同 D365（换件新旧对比照、服务工作单照、OA 报告保留原文件名）。大照片会先缩小到长边 2048 像素。')}</p>
+    <div class="actions"><button id="pu-more" style="margin-right:auto">${ic('plus')}${t('再加照片')}</button>
+      <button id="pu-cancel">${t('取消')}</button><button class="primary" id="pu-ok" disabled></button></div>`, (box, close) => {
+    const list = $('#pu-list', box), ok = $('#pu-ok', box);
+    const finish = () => { items.forEach(x => URL.revokeObjectURL(x.url)); S.photoDialog = null; close(); };
+    const state = () => {
+      ok.disabled = busy || !items.length || items.some(x => !x.type);
+      ok.textContent = busy ? t('正在上传 {{i}} / {{n}}…', {i: Math.min(done + 1, items.total), n: items.total}) : t('上传 {{n}} 张', {n: items.length});
+      $('#pu-cancel', box).disabled = $('#pu-more', box).disabled = $('#pu-all', box).disabled = busy;
+      $('#pu-allrow', box).hidden = items.length < 2;
+    };
+    const draw = () => {
+      list.innerHTML = items.length ? items.map((x, i) => `<div class="pu-item" data-i="${i}"><img src="${x.url}" alt="" draggable="false">
+        <div class="pu-main"><div class="small pu-name" data-raw>${esc(x.name)}</div><select ${busy ? 'disabled' : ''}>${opts(x.type)}</select>
+          ${x.error ? `<div class="small pu-err">${esc(x.error)}</div>` : ''}</div>
+        <button class="icon subtle" data-rm title="${t('移除')}" ${busy ? 'disabled' : ''}>${ic('x')}</button></div>`).join('')
+        : `<div class="empty">${ic('photo')}${t('把照片拖到这里')}</div>`;
+      state();
+    };
+    const add = async (fs, ty = '') => {
+      if (busy) return;
+      const bad = [];
+      for (const f of fs) {
+        try { items.push({...await preparePhoto(f), type: types.includes(ty) ? ty : ''}); } catch (e) { bad.push(e.message); }
+        if (!box.isConnected) return;
+        draw();
+      }
+      if (bad.length) toast(bad.join('；'), true);
+      if (!items.length) finish();
+    };
+    S.photoDialog = {add, box};
+    list.onchange = e => { const it = e.target.closest('.pu-item'); if (it) { items[+it.dataset.i].type = e.target.value; state(); } };
+    list.onclick = e => {
+      if (!e.target.closest('[data-rm]')) return;
+      URL.revokeObjectURL(items.splice(+e.target.closest('.pu-item').dataset.i, 1)[0].url); draw();
+    };
+    $('#pu-all', box).onchange = e => { if (e.target.value) { items.forEach(x => { x.type = e.target.value; }); draw(); } };
+    $('#pu-more', box).onclick = () => pickPhotos(fs => add(fs));
+    $('#pu-cancel', box).onclick = finish;
+    ok.onclick = async () => {
+      busy = true; done = 0; items.total = items.length;
+      items.forEach(x => { x.error = ''; }); draw();
+      const left = [];
+      for (const x of [...items]) {
+        try { await api('add_order_photo', oid, x.name, await blobBase64(x.blob), x.type); URL.revokeObjectURL(x.url); }
+        catch (e) { x.error = e.message || String(e); left.push(x); }
+        done++; items.splice(items.indexOf(x), 1); draw();
+      }
+      const sent = items.total - left.length;
+      busy = false; items.push(...left); draw();
+      if (sent) toast(t('已上传 {{n}} 张照片到 D365', {n: sent}));
+      if (sent && (S.curOrder || {}).id === oid) loadOrderFiles(oid);
+      if (!left.length) finish();
+    };
+    draw();
+    add(files, type);
+  }, {sticky: true});
+}
+
+// 拖文件进窗口：开着上传窗口就加进去；开着能传照片的工单详情，拖到详情里任何地方都行。别处松手什么也不做（默认会把页面换成那张图）
+function initPhotoDrop() {
+  let inner = false;  // 页面里自己的图片被拖动时，浏览器也说带着文件，不算
+  const hasFiles = e => !inner && e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  const target = e => {
+    if (S.photoDialog) return {el: S.photoDialog.box, drop: fs => S.photoDialog.add(fs)};
+    const d = $('#drawer'), p = S.photoDrop;
+    if ($('.modal') || d.hidden || !p || (S.curOrder || {}).id !== p.oid || !e.target.closest || !e.target.closest('#drawer')) return null;
+    const g = e.target.closest('.file-group[data-type]');
+    return {el: d, group: g, drop: fs => photoUploadDialog(p.oid, p.types, fs, g ? g.dataset.type : '')};
+  };
+  let mark = [];
+  const show = tg => { mark.forEach(x => x.classList.remove('drop-on')); mark = tg ? [tg.el, tg.group].filter(Boolean) : []; mark.forEach(x => x.classList.add('drop-on')); };
+  addEventListener('dragstart', () => { inner = true; });
+  addEventListener('dragend', () => { inner = false; });
+  addEventListener('mousedown', () => { inner = false; });  // 被拖的图片中途刷新掉了就收不到 dragend
+  addEventListener('dragover', e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    const tg = target(e);
+    e.dataTransfer.dropEffect = tg ? 'copy' : 'none';
+    show(tg);
+  });
+  addEventListener('dragleave', e => { if (!e.relatedTarget) show(null); });
+  addEventListener('drop', e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    const tg = target(e), fs = [...e.dataTransfer.files];
+    show(null);
+    if (tg && fs.length) tg.drop(fs);
+  });
+}
+initPhotoDrop();
 
 // 改照片分类：files 是选中的照片，types 是这张工单在 D365 里能选的类型
 function fileTypeDialog(oid, files, types) {

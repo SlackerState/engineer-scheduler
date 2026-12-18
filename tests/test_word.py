@@ -223,6 +223,57 @@ class FileTypes(unittest.TestCase):
             d.set_file_type("so1", ["a"], "002")
 
 
+class PhotoUpload(unittest.TestCase):
+    JPG, PNG = b"\xff\xd8\xff\xe0data", b"\x89PNG\r\n\x1a\ndata"
+
+    def upload(self, name, data, code, status=100, put_ok=True):
+        """返回（发给 D365 的动作，PUT 的内容）。"""
+        acts, puts = [], []
+
+        def fetch(base, url, method=None, body=None, **kw):
+            if method == "POST":
+                acts.append((url.rsplit("/", 1)[1], body))
+                return {"Result": json.dumps({"ID": "f1", "FileUrl": "https://blob/f1?sig=1"})}
+            return {"mcs_ordernumber": "2612019104", "mcs_orderstatus": status, "mcs_ordertype": 30, "mcs_travelmode": 20}
+
+        def put(system, method, url, content=None, **kw):
+            puts.append((method, url, content))
+            if not put_ok:
+                raise RuntimeError("断网")
+        browser = mock.Mock()
+        browser.fetch_json.side_effect = fetch
+        d = D365(browser, lambda: {"d365_url": "https://x.crm4.dynamics.com"})
+        with mock.patch("backend.d365.net.request", put), mock.patch("backend.d365.net.check"):
+            try:
+                self.assertEqual(d.add_photo("so1", name, data, code), "f1")
+            except RuntimeError as e:
+                return acts, puts, str(e)
+        return acts, puts, ""
+
+    def test_three_steps_with_standard_name(self):
+        acts, puts, err = self.upload("IMG_0012.JPEG", self.JPG, "002")
+        key = {"EntityID": "so1", "EntityName": "mcs_serviceorder"}
+        self.assertEqual(acts, [("mcs_InitUploadFile", {**key, "FileName": "Whole machine far shot.jpg", "Type": "002"}),
+                                ("mcs_CommitUploadFile", {**key, "ID": "f1"})])
+        self.assertEqual(puts, [("PUT", "https://blob/f1?sig=1", self.JPG)])
+        self.assertEqual(err, "")
+
+    def test_keeps_own_name_when_type_has_no_standard_name(self):
+        acts, _, _ = self.upload("old / new pump.png", self.PNG, "006")
+        self.assertEqual(acts[0][1]["FileName"], "old_new_pump.png")
+
+    def test_refuses_before_uploading(self):
+        for name, data, code, status in (("a.jpg", b"%PDF-1.7", "002", 100), ("a.jpg", b"", "002", 100), ("a.jpg", self.JPG, "007", 100),
+                                         ("a.jpg", self.JPG, "", 100), ("a.jpg", self.JPG, "002", 110), ("a.jpg", self.JPG + b"0" * (11 << 20), "002", 100)):
+            acts, puts, err = self.upload(name, data, code, status)
+            self.assertTrue(err)
+            self.assertEqual((acts, puts), ([], []))
+
+    def test_no_commit_when_file_not_stored(self):
+        acts, _, err = self.upload("a.jpg", self.JPG, "002", put_ok=False)
+        self.assertEqual(([a for a, _ in acts], err), (["mcs_InitUploadFile"], "断网"))
+
+
 class Nodes(unittest.TestCase):
     @staticmethod
     def ev(*pairs):

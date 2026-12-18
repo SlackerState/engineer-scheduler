@@ -613,6 +613,12 @@ class Api:
         n = self._d365_call(self._d365.set_file_type, o["d365_id"], [str(i) for i in ids or []], str(code or ""))
         return {**self.order_files(oid), "changed": n}
 
+    @_keeps_order
+    def add_order_photo(self, oid, name, b64, code):
+        """往 D365 工单附件里加一张照片（b64 是文件内容）。一次一张，界面逐张调用、显示进度。返回 {id}。"""
+        o = self._d365_order(oid)
+        return {"id": self._d365_call(self._d365.add_photo, o["d365_id"], str(name or ""), base64.b64decode(b64 or ""), str(code or ""))}
+
     def order_nodes(self, oid):
         """工单各节点时间和按节点算的路途 / 现场小时数。D365 没登录时返回 need_login。"""
         o = self._d365_order(oid)

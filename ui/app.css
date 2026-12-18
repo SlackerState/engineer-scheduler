@@ -366,6 +366,17 @@ td.st-blank { color: var(--muted); }
 .files .ph-thumbs img:hover { border-color: var(--accent); }
 .ph-thumbs img.broken { opacity: .35; cursor: default; }
 .file-edit { margin-top: 6px; gap: 8px; }
+/* 拖照片进来：整个详情描边，鼠标下的那一类高亮 */
+.drawer.drop-on { outline: 3px dashed var(--accent); outline-offset: -6px; }
+.drawer.drop-on .card.files { border-color: var(--accent); }
+.file-group.drop-on { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: var(--r); }
+.modal-box.drop-on { outline: 3px dashed var(--accent); outline-offset: -6px; }
+.pu-list { display: grid; gap: 8px; max-height: 46vh; overflow: auto; }
+.pu-item { display: flex; gap: 10px; align-items: center; }
+.pu-item img { width: 64px; height: 64px; flex: none; object-fit: cover; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); }
+.pu-main { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.pu-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pu-err { color: var(--bad); }
 .files .picking .ph-thumbs img { cursor: cell; }
 .files .ph-thumbs img.picked { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 0; }
 .modal .ph-thumbs { max-height: 240px; overflow: auto; }

@@ -1255,5 +1255,19 @@
   "工单 {{no}} 当前状态为「{{s}}」，D365 不允许再改附件": "Order {{no}} is \"{{s}}\"; D365 no longer allows attachment changes",
   "这张工单在 D365 里不能选这个附件类型": "D365 does not offer this attachment type for this order",
   "选中的照片在 D365 里已经没有了，请刷新后重新选": "The selected photos are no longer in D365; refresh and select again",
-  "D365 没有改成功：{{n}} 张照片还是原来的分类": "D365 did not apply the change: {{n}} photo(s) still have the old type"
+  "D365 没有改成功：{{n}} 张照片还是原来的分类": "D365 did not apply the change: {{n}} photo(s) still have the old type",
+  "添加照片": "Add photos",
+  "也可以把照片直接拖到这里，拖到某一类上就归到那一类": "or drag photos here; drop them on a type to use that type",
+  "「{{name}}」是 iPhone 的 HEIC 格式，这台电脑打不开，请先转成 JPG": "\"{{name}}\" is an iPhone HEIC photo this computer can't open; convert it to JPG first",
+  "「{{name}}」不是照片，或者文件坏了": "\"{{name}}\" is not a photo, or the file is damaged",
+  "上传照片到 D365": "Upload photos to D365",
+  "全部设为": "Set all to",
+  "文件名会换成分类的英文名，同 D365（换件新旧对比照、服务工作单照、OA 报告保留原文件名）。大照片会先缩小到长边 2048 像素。": "File names change to the type's English name, same as D365 (old vs new parts, service work sheet and OA report keep their file names). Large photos are first reduced to 2048 px on the long side.",
+  "再加照片": "Add more",
+  "正在上传 {{i}} / {{n}}…": "Uploading {{i}} / {{n}}…",
+  "上传 {{n}} 张": "Upload {{n}}",
+  "把照片拖到这里": "Drag photos here",
+  "已上传 {{n}} 张照片到 D365": "Uploaded {{n}} photo(s) to D365",
+  "「{{name}}」不是能上传的照片（支持 JPG、PNG）": "\"{{name}}\" is not a supported photo (JPG or PNG)",
+  "「{{name}}」太大了，单张照片不能超过 {{n}} MB": "\"{{name}}\" is too large; the limit is {{n}} MB per photo"
 }
