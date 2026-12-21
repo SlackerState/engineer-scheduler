@@ -286,6 +286,40 @@ class D365:
         """批量按完整物料号查名称（批量查库存/图片用）：{物料号（大写）: 名称}，D365 里没有的不返回。"""
         return {k: v["name"] for k, v in self.find_parts(nos).items()}
 
+    def part_prices(self, part_no: str) -> dict:
+        """配件销售价格，同 D365「Price Inquiry」页面（QueryPartPrice.html → mcs_QueryPartPriceListApi，只读）：
+        销售组织默认英国 2O00、币种 GBP，价格类型 All Price（页面分三次查 type 1 价格类型价、2 渠道价、3 客户组价）。
+        物料号要完整，不支持模糊查。"""
+        no = (part_no or "").strip().upper()
+        if not no:
+            return {"part_no": "", "rows": []}
+        st = self.get_settings()
+        org = st.get("d365_price_salesorg") or PRICE_SALES_ORG
+        cur = st.get("d365_price_currency") or PRICE_CURRENCY
+        if not getattr(self, "_uid", None):
+            self._uid = self.whoami().get("UserId") or ""
+        today, rows = datetime.now().strftime("%Y-%m-%d"), []
+        for kind in PRICE_KINDS:
+            q = {"PartCode": no, "country": "", "salesorg": org, "currency": cur, "page": 1, "type": kind,
+                 "lastguid": "", "userid": self._uid.upper(), "customercode": ""}
+            res = self._action("mcs_QueryPartPriceListApi", {"data": json.dumps(q)})
+            if res.get("Result") is False:
+                raise RuntimeError(res.get("Description") or tr('D365 查价格失败'))
+            for r in res.get("Data") or []:
+                if (r.get("partcode") or "").upper() != no:
+                    continue
+                start, end = (r.get("startdate") or "")[:10], (r.get("enddate") or "")[:10]
+                group = str(r.get("customergroup") or "")
+                rows.append({"kind": kind, "price": r.get("price"), "currency": cur, "unit": r.get("unit") or "",
+                             "per": r.get("pricequantity") or 1, "group": "" if group in ("", "-1") else group,
+                             "common": group == "-1", "channel": r.get("channel") or "",
+                             "tag": r.get("Tagpricetype") or "", "org": r.get("saleorg") or "",
+                             "start": start, "end": "" if end.startswith("9999") else end,
+                             "valid": (not start or start <= today) and (not end or end >= today),
+                             "name": r.get("partdec") or "", "name_cn": r.get("partdeccn") or ""})
+        rows.sort(key=lambda x: (not x["valid"], -x["kind"], not x["common"], x["price"] or 0))
+        return {"part_no": no, "rows": rows, "currency": cur, "checked": time.strftime("%H:%M")}
+
     def _order_live(self, rid: str) -> dict:
         sel = ("mcs_ordernumber,mcs_orderstatus,mcs_ordertype,mcs_existfault,mcs_serviceordermode,mcs_offlineoperation,"
                "_mcs_dealerid_value,mcs_fullmaintenance,_mcs_fullmaintenancecontractid_value,_mcs_country_value,"
@@ -1326,6 +1360,11 @@ PROGRESS_SELECT = ["mcs_serviceorderprocessingprogressid", "_mcs_serviceorder_va
                    "mcs_processingtime", "createdon", "_ownerid_value", "statecode"]
 # mcs_repairmaterialorder.mcs_type：10 向事业部领料 · 20 向子公司借料 · 30 归还单 · 40 向子公司领料 · 50 向寄售库领料
 MAT_BORROW, MAT_RETURN = 20, 30
+
+# 查配件价格（mcs_QueryPartPriceListApi）：英国销售组织 2O00（mcs_erpsalesareapara）、英镑；
+# type 1 价格类型价（mcs_partpriceforpricetype）、2 渠道价（mcs_partpriceforchannel）、3 客户组价（mcs_partpriceforcustomergroup）
+PRICE_SALES_ORG, PRICE_CURRENCY = "afffcf08-3e0c-ef11-9f89-6045bd8b7edb", "GBP"
+PRICE_KINDS = (1, 2, 3)
 MAT_EDITABLE = (10, 40)  # 已创建、已拒绝：还没提交，可以改借料单信息、移出配件
 MAT_CANCELLED = 60  # 已取消：D365 取消借料单后配件仍挂在单上，不算待申请，要移出才能重新申请
 # 借料单空着时的默认填法（英国：订单原因 紧急备件、出库方式 子公司出库、仓库 England Parts WH）

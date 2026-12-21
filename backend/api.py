@@ -336,6 +336,13 @@ class Api:
         except Exception:  # noqa: BLE001 - 名称只是补充信息
             return {}
 
+    def part_prices(self, part_no):
+        """D365 里这个配件的销售价格（同 D365 Price Inquiry，英国销售组织、英镑）。D365 没登录时返回 need_login。"""
+        try:
+            return self._d365.part_prices(part_no or "")
+        except NeedLogin as e:
+            return {"need_login": True, "message": str(e)}
+
     # ---------- SIS 配件图片 ----------
     def part_photos(self, part_no):
         """SIS 里的配件图片。SIS 没登录 / 过期时返回 need_login，界面提示去登录。"""

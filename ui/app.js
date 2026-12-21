@@ -960,9 +960,24 @@ async function stockSummary(el, no) {
     : `<b class="warn">${t('没有可用库存')}</b>`}` : ''}${others.length ? `<span class="muted"> · ${t('其它仓')}: ${others.map(x => `${esc(x.name)} ${qty(x.available)}`).join(sep)}</span>` : ''}</span>`;
 }
 
-// 一个配件的英国仓库存（iWMS）和图片（SIS），显示在 el 里。弹窗和「配件 → 查库存/图片」共用
+// 配件价格（D365 Price Inquiry，英国销售组织、英镑）：客户组价、渠道价、价格类型价，过期 / 未生效的灰显
+const PRICE_KIND = {1: '价格类型价', 2: '渠道价', 3: '客户组价'};
+const priceText = p => `${p.price == null ? '—' : Number(p.price).toLocaleString(LANG === 'en' ? 'en-GB' : 'zh-CN', {style: 'currency', currency: p.currency || 'GBP'})}${p.unit ? ' / ' + (p.per && p.per !== 1 ? qty(p.per) + ' ' : '') + esc(p.unit) : ''}`;
+function mainPrice(rows) { return (rows || []).find(p => p.valid) || null; }
+function priceHtml(r) {
+  if (!r.rows.length) return `<div class="muted">${t('D365 里这个配件没有英国销售价格')}</div>`;
+  return `<table class="grid compact"><thead><tr><th>${t('价格')}</th><th>${t('类型')}</th><th>${t('适用')}</th><th>${t('有效期')}</th></tr></thead><tbody>
+    ${r.rows.map(p => `<tr class="${p.valid ? '' : 'muted'}"><td class="nowrap"><b>${priceText(p)}</b></td>
+      <td>${esc(t(PRICE_KIND[p.kind] || ''))}${p.tag ? ` <span class="muted small">${esc(p.tag)}</span>` : ''}</td>
+      <td>${p.common ? t('所有客户') : esc([p.group && t('客户组 {{g}}', {g: p.group}), p.channel && t('渠道 {{c}}', {c: p.channel})].filter(Boolean).join(' · ')) || '—'}</td>
+      <td class="small nowrap">${esc(p.start)} ~ ${p.end ? esc(p.end) : t('长期')}${p.valid ? '' : ' · ' + t('不在有效期内')}</td></tr>`).join('')}
+    </tbody></table><div class="muted small">${t('同 D365「Price Inquiry」：英国销售组织，{{time}} 查询', {time: r.checked})}</div>`;
+}
+
+// 一个配件的价格（D365）、英国仓库存（iWMS）和图片（SIS），显示在 el 里。弹窗和「配件 → 查价格/库存/图片」共用
 function partInfo(el, no) {
-  el.innerHTML = `<div class="sec small">${t('英国仓库存')} <span class="muted">· iWMS</span></div><div data-pi-stock></div>
+  el.innerHTML = `<div class="sec small">${t('价格')} <span class="muted">· D365</span></div><div data-pi-price></div>
+    <div class="sec small">${t('英国仓库存')} <span class="muted">· iWMS</span></div><div data-pi-stock></div>
     <div class="sec small">${t('替代件')} <span class="muted">· SIS</span></div><div data-pi-repl></div>
     <div class="sec small">${t('图片')} <span class="muted">· SIS</span></div><div data-pi-ph></div>`;
   const sisAgain = () => { loadRepl(); loadPhotos(); };  // SIS 登录后替代件和图片一起重查
@@ -1011,6 +1026,18 @@ function partInfo(el, no) {
     if (r.need_login) { loginPrompt(box, 'SIS', 'sis_login', t('SIS 登录 12 小时有效'), sisAgain); return; }
     replHtml(box, r.rows);
   };
+  const loadPrice = async () => {
+    const box = $('[data-pi-price]', el);
+    box.innerHTML = `<div class="empty">${t('正在查 D365 价格…')}</div>`;
+    let r = null, err = '';
+    try { r = await api('part_prices', no); } catch (e) { err = e.message || String(e); }
+    if (!box.isConnected) return;
+    if (r && !r.need_login) { box.innerHTML = priceHtml(r); return; }
+    box.innerHTML = `<div class="row"><span class="muted">${r ? t('D365 未登录：点左下角「同步 D365」登录后再查') : esc(t('价格没查到：{{e}}', {e: err}))}</span>
+      <button class="link" data-again>${t('重查')}</button></div>`;
+    $('[data-again]', box).onclick = loadPrice;
+  };
+  loadPrice();
   loadStock();
   loadRepl();
   loadPhotos();
@@ -1049,7 +1076,7 @@ function partInfoDialog(no, name) {
   });
 }
 
-// 配件 → 查库存/图片：输入物料号或英文名称，先在 D365 物料主数据里找；输入的正好是完整物料号时直接显示。
+// 配件 → 查价格/库存：输入物料号或英文名称，先在 D365 物料主数据里找；输入的正好是完整物料号时直接显示。
 // D365 没登录或没找到时，按输入的物料号直接查 iWMS 和 SIS（这两个系统不需要 D365）。
 // 输入多个物料号（空格、逗号或换行隔开）时批量查，见 lookupBatch
 function showPartInfo(no, name) {
@@ -1078,7 +1105,7 @@ async function lookupPart() {
   list.innerHTML = rows && rows.length
     ? `<div class="table-wrap" style="max-height:30vh"><table class="grid compact"><thead><tr><th>${t('物料号')}</th><th>${t('名称')}</th><th></th></tr></thead><tbody>` +
       rows.map(r => `<tr data-no="${esc(r.no)}" data-name="${esc(r.name)}"><td class="mono">${esc(r.no)}</td><td>${esc(r.name)}</td>
-        <td><button class="link">${t('查看库存和图片')}</button></td></tr>`).join('') + '</tbody></table></div>'
+        <td><button class="link">${t('查看价格和库存')}</button></td></tr>`).join('') + '</tbody></table></div>'
     : `<div class="muted small">${err ? esc(t('D365 物料没查成（{{err}}）', {err})) : t('D365 物料主数据里没有找到')} ${looksLikeNo ? t('下面直接按这个物料号查 iWMS 和 SIS。') : t('换个关键字试试。')}</div>`;
   list.onclick = e => { const tr = e.target.closest('tr[data-no]'); if (tr) pick(tr.dataset.no, tr.dataset.name); };
   if (exact) pick(exact.no, exact.name);
@@ -1093,11 +1120,11 @@ async function lookupBatch(nos) {
   const list = $('#lk-list'), info = $('#lk-info'), key = S.lookupKw;
   info.innerHTML = '';
   if (nos.length > BATCH_MAX) { list.innerHTML = `<div class="check bad">${t('一次最多查 {{max}} 个物料号，这次有 {{n}} 个，请分几次查', {max: BATCH_MAX, n: nos.length})}</div>`; return; }
-  const rows = nos.map(no => ({no, name: '', stock: null, repl: null, photos: null}));  // stock / repl / photos：null 在查，'login' 未登录，'err' 没查到
+  const rows = nos.map(no => ({no, name: '', price: null, stock: null, repl: null, photos: null}));  // price / stock / repl / photos：null 在查，'login' 未登录，'err' 没查到
   list.innerHTML = `<div class="row"><span class="muted small" id="lk-prog"></span>
       <button id="lk-copy" style="margin-left:auto" disabled>${ic('copy')}${t('复制结果')}</button></div>
-    <div id="lk-login-iwms"></div><div id="lk-login-sis"></div>
-    <div class="table-wrap" style="max-height:52vh"><table class="grid compact"><thead><tr><th>${t('物料号')}</th><th>${t('名称')}</th>
+    <div id="lk-login-d365"></div><div id="lk-login-iwms"></div><div id="lk-login-sis"></div>
+    <div class="table-wrap" style="max-height:52vh"><table class="grid compact"><thead><tr><th>${t('物料号')}</th><th>${t('名称')}</th><th>${t('价格')}</th>
       <th>${t('英格兰配件库可用')}</th><th>${t('库位')}</th><th>${t('其它仓可用')}</th><th>${t('替代件')}</th><th>${t('图片')}</th></tr></thead>
       <tbody>${nos.map((no, i) => `<tr data-no="${esc(no)}" data-k="${i}"></tr>`).join('')}</tbody></table></div>`;
   const main = r => r.stock.warehouses.find(w => w.main);
@@ -1113,7 +1140,9 @@ async function lookupBatch(nos) {
     const ph = Array.isArray(r.photos) ? (r.photos.length
       ? `<img class="lk-thumb" src="${esc(r.photos[0].thumb)}" data-fallback="${esc(r.photos[0].full)}" loading="lazy" alt="">${r.photos.length > 1 ? ` <span class="muted small">${t('共 {{n}}', {n: r.photos.length})}</span>` : ''}`
       : `<span class="muted">${t('无')}</span>`) : wait(r.photos);
+    const pr = Array.isArray(r.price) ? mainPrice(r.price) : null;
     tr.innerHTML = `<td class="mono">${esc(r.no)}</td><td>${esc(r.name)}</td>
+      <td class="nowrap">${Array.isArray(r.price) ? (pr ? priceText(pr) : `<span class="muted">${t('无')}</span>`) : wait(r.price)}</td>
       <td>${ok ? (w && w.available > 0 ? `<b class="good">${qty(w.available)}</b> ${esc(w.unit)}` : '<b class="warn">0</b>') : wait(r.stock)}</td>
       <td class="mono small">${ok ? esc(bins(w).join(sep)) || '—' : ''}</td>
       <td class="small">${ok ? esc(others(r).join(sep)) || '—' : ''}</td>
@@ -1127,12 +1156,13 @@ async function lookupBatch(nos) {
   const copyBatch = async () => {
     const line = r => {
       const ok = r.stock && typeof r.stock === 'object', w = ok && main(r);
-      return [r.no, r.name, ok ? qty(w ? w.available : 0) : '', ok ? bins(w).join(' ') : '', ok ? others(r).join('; ') : '',
+      const pr = Array.isArray(r.price) ? mainPrice(r.price) : null;
+      return [r.no, r.name, pr ? pr.price : '', ok ? qty(w ? w.available : 0) : '', ok ? bins(w).join(' ') : '', ok ? others(r).join('; ') : '',
         Array.isArray(r.repl) ? repls(r).join(' ') : '', Array.isArray(r.photos) ? r.photos.length : ''].join('\t');
     };
     const ta = document.createElement('textarea');
     ta.style.cssText = 'position:fixed;left:-9999px;top:0';
-    ta.value = [['物料号', '名称', '英格兰配件库可用', '库位', '其它仓可用', '替代件', '图片数'].map(x => t(x)).join('\t'), ...rows.map(line)].join('\n');
+    ta.value = [['物料号', '名称', '价格（GBP）', '英格兰配件库可用', '库位', '其它仓可用', '替代件', '图片数'].map(x => t(x)).join('\t'), ...rows.map(line)].join('\n');
     document.body.appendChild(ta);
     const ok = await copyText(ta);
     ta.remove();
@@ -1143,12 +1173,12 @@ async function lookupBatch(nos) {
     rows.forEach((r, i) => { if (m[r.no]) { r.name = m[r.no]; draw(i); } });
   }).catch(() => {});
   // 逐个查库存和图片
-  const login = {stock: false, repl: false, photos: false};
-  const jobs = rows.flatMap((r, i) => [[i, 'stock'], [i, 'repl'], [i, 'photos']]);
-  const API = {stock: 'part_stock', repl: 'part_replacements', photos: 'part_photos'};
+  const login = {price: false, stock: false, repl: false, photos: false};
+  const jobs = rows.flatMap((r, i) => [[i, 'price'], [i, 'stock'], [i, 'repl'], [i, 'photos']]);
+  const API = {price: 'part_prices', stock: 'part_stock', repl: 'part_replacements', photos: 'part_photos'};
   const total = jobs.length;
   let done = 0;
-  const prog = () => { const el = $('#lk-prog'); if (el) el.textContent = done < total ? t('正在查 {{n}} 个配件… {{p}}%', {n: nos.length, p: Math.round(done * 100 / total)}) : t('共 {{n}} 个配件，点一行看详细库存和图片', {n: nos.length}); };
+  const prog = () => { const el = $('#lk-prog'); if (el) el.textContent = done < total ? t('正在查 {{n}} 个配件… {{p}}%', {n: nos.length, p: Math.round(done * 100 / total)}) : t('共 {{n}} 个配件，点一行看详细价格、库存和图片', {n: nos.length}); };
   prog();
   const worker = async () => {
     while (jobs.length && S.lookupKw === key) {
@@ -1157,7 +1187,7 @@ async function lookupBatch(nos) {
       else {
         const res = await api(API[kind], r.no).catch(() => null);
         if (res && res.need_login) { login[kind] = true; r[kind] = 'login'; }
-        else r[kind] = !res ? 'err' : kind === 'stock' ? res : kind === 'repl' ? res.rows : res.photos;
+        else r[kind] = !res ? 'err' : kind === 'stock' ? res : kind === 'photos' ? res.photos : res.rows;
       }
       if (S.lookupKw !== key) return;
       done++; draw(i); prog();
@@ -1168,6 +1198,7 @@ async function lookupBatch(nos) {
   done = total; prog();
   $('#lk-copy').disabled = false;
   const again = () => { if (S.lookupKw === key) lookupBatch(nos); };
+  if (login.price) $('#lk-login-d365').innerHTML = `<div class="check warn-box">${t('D365 未登录，价格没查：点左下角「同步 D365」登录后再查')}</div>`;
   if (login.stock) loginPrompt($('#lk-login-iwms'), 'iWMS', 'iwms_login', t('三一统一登录，约 24 小时有效'), again);
   if (login.photos || login.repl) loginPrompt($('#lk-login-sis'), 'SIS', 'sis_login', t('SIS 登录 12 小时有效'), again);
 }

@@ -534,3 +534,50 @@ class ChangeSync(unittest.TestCase):
         d.material_changes_for.return_value = []
         sync.sync_parts(["so1"])
         self.assertEqual(parts.order_parts(db, "so1")["changes"], [], "D365 里没有了就清掉")
+
+
+class PartPrices(unittest.TestCase):
+    ROW = {"partcode": "142505000058B", "partdec": "Key Switch", "partdeccn": "按键开关", "saleorg": "三一英国销售组织",
+           "currency": "Pound Sterling", "pricetype": "3", "price": 215.78, "unit": "PC", "channel": None,
+           "pricequantity": 1.0, "startdate": "2024-11-11", "enddate": "9999-11-11", "customergroup": "-1",
+           "Tagpricetype": "HK", "mcs_forceflag": False}
+
+    def query(self, data, settings=None):
+        sent = []
+
+        def fetch(base, url, method=None, body=None, **kw):
+            if url.endswith("/WhoAmI"):
+                return {"UserId": "eddbe15e-0000"}
+            sent.append((url.rsplit("/", 1)[1], json.loads(body["data"])))
+            return {"Result": json.dumps({"Data": data.get(sent[-1][1]["type"], []), "Result": True})}
+        browser = mock.Mock()
+        browser.fetch_json.side_effect = fetch
+        d = D365(browser, lambda: {"d365_url": "https://x.crm4.dynamics.com", **(settings or {})})
+        return d.part_prices(" 142505000058b "), sent
+
+    def test_same_request_as_d365_price_inquiry(self):
+        r, sent = self.query({3: [self.ROW]})
+        self.assertEqual([s[0] for s in sent], ["mcs_QueryPartPriceListApi"] * 3)
+        self.assertEqual([s[1]["type"] for s in sent], [1, 2, 3])
+        q = sent[0][1]
+        self.assertEqual((q["PartCode"], q["salesorg"], q["currency"], q["userid"], q["page"]),
+                         ("142505000058B", "afffcf08-3e0c-ef11-9f89-6045bd8b7edb", "GBP", "EDDBE15E-0000", 1))
+        p, = r["rows"]
+        self.assertEqual((p["price"], p["kind"], p["common"], p["group"], p["unit"], p["end"], p["valid"]),
+                         (215.78, 3, True, "", "PC", "", True))
+
+    def test_expired_last_and_other_parts_dropped(self):
+        old = {**self.ROW, "price": 199.0, "enddate": "2020-01-01", "customergroup": "02"}
+        other = {**self.ROW, "partcode": "142505000058C"}
+        chan = {**self.ROW, "price": 180.0, "customergroup": None, "channel": "10", "pricetype": "2"}
+        r, _ = self.query({3: [old, self.ROW, other], 2: [chan]})
+        self.assertEqual([(p["price"], p["valid"]) for p in r["rows"]], [(215.78, True), (180.0, True), (199.0, False)])
+        self.assertEqual(r["rows"][2]["group"], "02")
+
+    def test_failure_message_from_d365(self):
+        browser = mock.Mock()
+        browser.fetch_json.side_effect = lambda base, url, **kw: (
+            {"UserId": "u"} if url.endswith("/WhoAmI") else {"Result": json.dumps({"Result": False, "Description": "没有权限"})})
+        d = D365(browser, lambda: {"d365_url": "https://x.crm4.dynamics.com"})
+        with self.assertRaisesRegex(RuntimeError, "没有权限"):
+            d.part_prices("142505000058B")

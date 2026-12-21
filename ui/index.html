@@ -210,7 +210,7 @@
 <section id="v-parts" class="view">
   <header class="bar">
     <h1>配件</h1>
-    <div class="seg" id="p-tabs"><button data-tab="borrow" class="on">借料归还</button><button data-tab="charge">收费配件</button><button data-tab="lookup">查库存/图片</button></div>
+    <div class="seg" id="p-tabs"><button data-tab="borrow" class="on">借料归还</button><button data-tab="charge">收费配件</button><button data-tab="lookup">查价格/库存</button></div>
     <details class="help"><summary><svg class="ic sm"><use href="#i-info-circle"/></svg>说明</summary>
       <p>数据来自 D365（随「同步 D365」更新）；配件消耗可在工单详情里改，其它请点单据号到 D365 里操作</p></details>
   </header>
@@ -222,7 +222,7 @@
   <div id="p-lookup" class="lookup" hidden>
     <div class="row"><input id="lk-kw" type="search" placeholder="物料号或英文名称；多个物料号用空格或逗号隔开可批量查" style="flex:1;max-width:460px">
       <button class="primary" id="lk-go">查询</button>
-      <span class="muted small">库存来自 iWMS（英国各仓，英格兰配件库排第一），图片来自 SIS</span></div>
+      <span class="muted small">价格来自 D365（英国销售组织），库存来自 iWMS（英国各仓，英格兰配件库排第一），图片来自 SIS</span></div>
     <div id="lk-list"></div>
     <div id="lk-info" class="pi"></div>
   </div>
